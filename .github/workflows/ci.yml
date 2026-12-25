@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  gitleaks:
+    name: Gitleaks Secret Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  build-and-check:
+    name: Build & Check (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: crates/riceland-settings/package-lock.json
+
+      - name: Build Settings Frontend
+        working-directory: crates/riceland-settings
+        run: |
+          npm ci
+          npm run build
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check Workspace
+        run: cargo check --workspace --all-targets
+
+      - name: Run Tests
+        run: cargo test --workspace
+
+      - name: Build Release Dock
+        run: cargo build --release -p riceland-dock
+
+      - name: Upload Dock Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: riceland-windows-x64
+          path: target/release/riceland.exe
+          retention-days: 14

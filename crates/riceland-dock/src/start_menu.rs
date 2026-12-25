@@ -1,0 +1,228 @@
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Shutdown::LockWorkStation;
+use windows::Win32::UI::Shell::{
+    BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, SHGetKnownFolderItem,
+    KF_FLAG_DEFAULT, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
+};
+
+use crate::windows_tracker::launch_app;
+
+#[derive(Debug, Clone)]
+pub struct StartAppEntry {
+    pub name: String,
+    pub name_lower: String,
+    /// Either a `.lnk` filesystem path OR `"shell:AppsFolder\\<AUMID>"` for UWP/Store apps.
+    pub lnk_path: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerAction {
+    Settings,
+    Lock,
+    Sleep,
+    Restart,
+    Shutdown,
+}
+
+/// Scans BOTH Start Menu `.lnk` shortcuts AND Windows `shell:AppsFolder` (UWP/Store apps like
+/// Calculator, Terminal, Settings, Media Player, Photos, Spotify, etc.).
+pub fn index_start_menu_apps() -> Vec<StartAppEntry> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut apps: Vec<StartAppEntry> = Vec::new();
+
+    // 1. Classic Start Menu .lnk shortcuts first (fastest icon lookup via SHIL_EXTRALARGE)
+    let mut roots = Vec::new();
+    if let Ok(pd) = std::env::var("ProgramData") {
+        roots.push(PathBuf::from(pd).join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+    if let Ok(ad) = std::env::var("APPDATA") {
+        roots.push(PathBuf::from(ad).join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+    for root in roots {
+        walk_shortcuts(&root, &mut seen, &mut apps);
+    }
+
+    // 2. Windows shell:AppsFolder (adds all UWP / Microsoft Store / system apps!)
+    collect_apps_folder(&mut seen, &mut apps);
+
+    apps.sort_by(|a, b| a.name_lower.cmp(&b.name_lower));
+    apps
+}
+
+fn should_skip_name(lower: &str) -> bool {
+    lower.is_empty()
+        || lower.contains("uninstall")
+        || lower.contains("readme")
+        || lower.contains("help")
+        || lower.contains("manual")
+        || lower.contains("license")
+        || lower.contains("website")
+        || lower.contains("release notes")
+        || lower.contains("documentation")
+        || lower.contains("sdk ")
+}
+
+fn walk_shortcuts(dir: &Path, seen: &mut HashSet<String>, out: &mut Vec<StartAppEntry>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let folder_name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            if folder_name.contains("startup") || folder_name.contains("accessibility") {
+                continue;
+            }
+            walk_shortcuts(&path, seen, out);
+        } else if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("lnk"))
+            .unwrap_or(false)
+        {
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let name = stem.trim().to_string();
+            let lower = name.to_lowercase();
+            if should_skip_name(&lower) {
+                continue;
+            }
+            if seen.insert(lower.clone()) {
+                out.push(StartAppEntry {
+                    name,
+                    name_lower: lower,
+                    lnk_path: path.to_string_lossy().to_string(),
+                });
+            }
+        }
+    }
+}
+
+fn collect_apps_folder(seen: &mut HashSet<String>, out: &mut Vec<StartAppEntry>) {
+    unsafe {
+        let Ok(folder): windows::core::Result<IShellItem> =
+            SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None)
+        else {
+            return;
+        };
+        let Ok(enumerator): windows::core::Result<IEnumShellItems> =
+            folder.BindToHandler(None, &BHID_EnumItems)
+        else {
+            return;
+        };
+
+        let mut batch: [Option<IShellItem>; 1] = [None];
+        let mut fetched = 0u32;
+        while enumerator.Next(&mut batch, Some(&mut fetched)).is_ok() && fetched > 0 {
+            if let Some(item) = batch[0].take() {
+                let name = item
+                    .GetDisplayName(SIGDN_NORMALDISPLAY)
+                    .ok()
+                    .and_then(|pw| {
+                        let s = pw.to_string().ok();
+                        CoTaskMemFree(Some(pw.0 as *const core::ffi::c_void));
+                        s
+                    })
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                let aumid = item
+                    .GetDisplayName(SIGDN_PARENTRELATIVEPARSING)
+                    .ok()
+                    .and_then(|pw| {
+                        let s = pw.to_string().ok();
+                        CoTaskMemFree(Some(pw.0 as *const core::ffi::c_void));
+                        s
+                    })
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+
+                let lower = name.to_lowercase();
+                if !aumid.is_empty() && !should_skip_name(&lower) && seen.insert(lower.clone()) {
+                    out.push(StartAppEntry {
+                        name,
+                        name_lower: lower,
+                        lnk_path: format!("shell:AppsFolder\\{aumid}"),
+                    });
+                }
+            }
+            fetched = 0;
+        }
+    }
+}
+
+pub fn filter_start_apps<'a>(apps: &'a [StartAppEntry], query: &str) -> Vec<&'a StartAppEntry> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return apps.iter().collect();
+    }
+
+    let mut scored: Vec<(u8, &'a StartAppEntry)> = Vec::new();
+    for app in apps {
+        if app.name_lower.starts_with(&q) {
+            scored.push((0, app));
+        } else if app.name_lower.contains(&q) {
+            scored.push((1, app));
+        } else if fuzzy_subsequence(&app.name_lower, &q) {
+            scored.push((2, app));
+        }
+    }
+    scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name_lower.cmp(&b.1.name_lower)));
+    scored.into_iter().map(|(_, a)| a).collect()
+}
+
+fn fuzzy_subsequence(haystack: &str, needle: &str) -> bool {
+    let mut chars = needle.chars();
+    let mut cur = match chars.next() {
+        Some(c) => c,
+        None => return true,
+    };
+    for h in haystack.chars() {
+        if h == cur {
+            match chars.next() {
+                Some(next) => cur = next,
+                None => return true,
+            }
+        }
+    }
+    false
+}
+
+pub fn launch_start_app(entry: &StartAppEntry) {
+    if entry.lnk_path.starts_with("shell:") {
+        launch_app("explorer.exe", &entry.lnk_path);
+    } else {
+        launch_app(&entry.lnk_path, "");
+    }
+}
+
+pub fn execute_power_action(action: PowerAction) {
+    match action {
+        PowerAction::Settings => launch_app("ms-settings:", ""),
+        PowerAction::Lock => unsafe {
+            let _ = LockWorkStation();
+        },
+        PowerAction::Sleep => {
+            let _ = Command::new("rundll32.exe")
+                .args(["powrprof.dll,SetSuspendState", "0,1,0"])
+                .spawn();
+        }
+        PowerAction::Restart => {
+            let _ = Command::new("shutdown.exe").args(["/r", "/t", "0"]).spawn();
+        }
+        PowerAction::Shutdown => {
+            let _ = Command::new("shutdown.exe").args(["/s", "/t", "0"]).spawn();
+        }
+    }
+}

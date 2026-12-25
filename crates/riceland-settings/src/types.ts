@@ -1,0 +1,102 @@
+export type WindowFilterMode =
+  | "all_displays"
+  | "primary_all_secondary_local"
+  | "per_display";
+
+export type Alignment = "center" | "left";
+export type BackdropStyle = "solid" | "acrylic" | "blur";
+
+export interface PinnedApp {
+  id: string;
+  name: string;
+  path: string;
+  args: string;
+  icon_path?: string | null;
+}
+
+export interface RicelandConfig {
+  enabled: boolean;
+  hide_native_taskbar: boolean;
+  follow_windows_settings: boolean;
+  multi_monitor: {
+    show_on_all_displays: boolean | null;
+    window_filter_mode: WindowFilterMode | null;
+    disabled_monitors: string[];
+  };
+  layout: {
+    alignment: Alignment | null;
+    floating: boolean;
+    fullscreen_work_area: boolean;
+    hover_expand: boolean;
+    hover_threshold: number;
+    collapsed_width: number;
+    collapsed_height: number;
+    margin_bottom: number;
+    height: number;
+    icon_size: number;
+    icon_spacing: number;
+    padding_x: number;
+    corner_radius: number;
+    show_media: boolean;
+    show_visualizer: boolean;
+    show_usage: boolean;
+    show_tray_button: boolean;
+    show_clock: boolean;
+  };
+  appearance: {
+    preset: string;
+    backdrop: BackdropStyle;
+    background_color: string;
+    surface_color: string;
+    border_color: string;
+    border_width: number;
+    accent_color: string;
+    hover_pill_color: string;
+    text_color: string;
+    muted_text_color: string;
+    hover_scale: number;
+  };
+  usage_budgets: {
+    claude_5h_limit: number;
+    claude_7d_limit: number;
+    codex_5h_limit: number;
+    codex_7d_limit: number;
+    antigravity_5h_limit: number;
+    antigravity_7d_limit: number;
+  };
+  pinned_apps: PinnedApp[];
+}
+
+export interface WindowsTaskbarSettings {
+  mm_taskbar_enabled: boolean;
+  mm_taskbar_mode: WindowFilterMode;
+  alignment: Alignment;
+  auto_hide: boolean;
+}
+
+export interface MonitorSummary {
+  device_name: string;
+  is_primary: boolean;
+  width: number;
+  height: number;
+  dpi: number;
+}
+
+export interface PresetInfo {
+  id: string;
+  name: string;
+  background: string;
+  surface: string;
+  border: string;
+  accent: string;
+  text: string;
+}
+
+export interface SystemSnapshot {
+  config: RicelandConfig;
+  win_settings: WindowsTaskbarSettings;
+  monitors: MonitorSummary[];
+  presets: PresetInfo[];
+  config_path: string;
+  dock_running: boolean;
+}

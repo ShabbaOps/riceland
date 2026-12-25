@@ -1,0 +1,16 @@
+[package]
+name = "riceland-dock"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "riceland"
+path = "src/main.rs"
+
+[dependencies]
+riceland-core = { path = "../riceland-core" }
+windows.workspace = true
+notify.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
