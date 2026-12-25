@@ -10,8 +10,8 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     ID2D1Bitmap, ID2D1HwndRenderTarget, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-    D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NONE,
-    D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
+    D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
+    D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -69,10 +69,6 @@ fn upload_bitmap(
     }
 }
 
-// ============================================================================
-// 1. START MENU SURFACE (Win32 + UWP apps, live fuzzy search, scrollable)
-// ============================================================================
-
 pub struct StartMenuSurface {
     rt: ID2D1HwndRenderTarget,
     bitmaps: HashMap<String, ID2D1Bitmap>,
@@ -86,7 +82,13 @@ impl StartMenuSurface {
     pub const GRID_MAX: usize = 12;
     pub const LIST_MAX: usize = 7;
 
-    pub fn new(d2d: &D2DContext, hwnd: HWND, w_px: u32, h_px: u32, dpi: u32) -> Result<Self, String> {
+    pub fn new(
+        d2d: &D2DContext,
+        hwnd: HWND,
+        w_px: u32,
+        h_px: u32,
+        dpi: u32,
+    ) -> Result<Self, String> {
         let rt = create_software_rt(d2d, hwnd, w_px, h_px, dpi)?;
         Ok(Self {
             rt,
@@ -138,23 +140,48 @@ impl StartMenuSurface {
         [
             (
                 PowerAction::Settings,
-                D2D_RECT_F { left: 14.0, top: y0, right: 94.0, bottom: y1 },
+                D2D_RECT_F {
+                    left: 14.0,
+                    top: y0,
+                    right: 94.0,
+                    bottom: y1,
+                },
             ),
             (
                 PowerAction::Lock,
-                D2D_RECT_F { left: 178.0, top: y0, right: 234.0, bottom: y1 },
+                D2D_RECT_F {
+                    left: 178.0,
+                    top: y0,
+                    right: 234.0,
+                    bottom: y1,
+                },
             ),
             (
                 PowerAction::Sleep,
-                D2D_RECT_F { left: 240.0, top: y0, right: 300.0, bottom: y1 },
+                D2D_RECT_F {
+                    left: 240.0,
+                    top: y0,
+                    right: 300.0,
+                    bottom: y1,
+                },
             ),
             (
                 PowerAction::Restart,
-                D2D_RECT_F { left: 306.0, top: y0, right: 368.0, bottom: y1 },
+                D2D_RECT_F {
+                    left: 306.0,
+                    top: y0,
+                    right: 368.0,
+                    bottom: y1,
+                },
             ),
             (
                 PowerAction::Shutdown,
-                D2D_RECT_F { left: 374.0, top: y0, right: 426.0, bottom: y1 },
+                D2D_RECT_F {
+                    left: 374.0,
+                    top: y0,
+                    right: 426.0,
+                    bottom: y1,
+                },
             ),
         ]
     }
@@ -232,13 +259,18 @@ impl StartMenuSurface {
             }
 
             let surf_b = self.rt.CreateSolidColorBrush(&to_d2d(surf_col), None).ok();
-            let border_b = self.rt.CreateSolidColorBrush(&to_d2d(border_col), None).ok();
-            let accent_b = self.rt.CreateSolidColorBrush(&to_d2d(accent_col), None).ok();
+            let border_b = self
+                .rt
+                .CreateSolidColorBrush(&to_d2d(border_col), None)
+                .ok();
+            let accent_b = self
+                .rt
+                .CreateSolidColorBrush(&to_d2d(accent_col), None)
+                .ok();
             let hover_b = self.rt.CreateSolidColorBrush(&to_d2d(hover_col), None).ok();
             let text_b = self.rt.CreateSolidColorBrush(&to_d2d(text_col), None).ok();
             let muted_b = self.rt.CreateSolidColorBrush(&to_d2d(muted_col), None).ok();
 
-            // Search box
             let search_rr = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: 14.0,
@@ -286,7 +318,6 @@ impl StartMenuSurface {
                 );
             }
 
-            // Apps grid or filtered list
             if visible.is_empty() {
                 if let Some(ref mb) = muted_b {
                     let empty_w: Vec<u16> = "No matching apps".encode_utf16().collect();
@@ -407,11 +438,10 @@ impl StartMenuSurface {
                 }
             }
 
-            // Subtle right-edge scrollbar indicator when app list exceeds viewport
             let total_rows = if is_search {
                 all_filtered.len()
             } else {
-                (all_filtered.len() + Self::GRID_COLS - 1) / Self::GRID_COLS
+                all_filtered.len().div_ceil(Self::GRID_COLS)
             };
             let visible_rows = if is_search {
                 Self::LIST_MAX
@@ -421,7 +451,8 @@ impl StartMenuSurface {
             if total_rows > visible_rows {
                 let track_top = 64.0f32;
                 let track_h = 276.0f32;
-                let thumb_h = ((visible_rows as f32 / total_rows as f32) * track_h).clamp(24.0, track_h);
+                let thumb_h =
+                    ((visible_rows as f32 / total_rows as f32) * track_h).clamp(24.0, track_h);
                 let max_scroll = (total_rows - visible_rows).max(1);
                 let frac = (scroll_offset as f32 / max_scroll as f32).clamp(0.0, 1.0);
                 let thumb_y = track_top + (track_h - thumb_h) * frac;
@@ -440,11 +471,16 @@ impl StartMenuSurface {
                 }
             }
 
-            // Bottom separator + Power bar
             if let Some(ref bb) = border_b {
                 self.rt.DrawLine(
-                    D2D_POINT_2F { x: 14.0, y: Self::H_DIP - 58.0 },
-                    D2D_POINT_2F { x: Self::W_DIP - 14.0, y: Self::H_DIP - 58.0 },
+                    D2D_POINT_2F {
+                        x: 14.0,
+                        y: Self::H_DIP - 58.0,
+                    },
+                    D2D_POINT_2F {
+                        x: Self::W_DIP - 14.0,
+                        y: Self::H_DIP - 58.0,
+                    },
                     bb,
                     1.0,
                     None,
@@ -511,10 +547,6 @@ impl StartMenuSurface {
     }
 }
 
-// ============================================================================
-// 2. UNIFIED CONTROL & NOTIFICATION CENTER SURFACE (Controls + Toasts + Calendar)
-// ============================================================================
-
 pub struct UnifiedCenterSurface {
     rt: ID2D1HwndRenderTarget,
 }
@@ -524,7 +556,13 @@ impl UnifiedCenterSurface {
     pub const H_DIP: f32 = 504.0;
     pub const VISIBLE_CARDS: usize = 2;
 
-    pub fn new(d2d: &D2DContext, hwnd: HWND, w_px: u32, h_px: u32, dpi: u32) -> Result<Self, String> {
+    pub fn new(
+        d2d: &D2DContext,
+        hwnd: HWND,
+        w_px: u32,
+        h_px: u32,
+        dpi: u32,
+    ) -> Result<Self, String> {
         let rt = create_software_rt(d2d, hwnd, w_px, h_px, dpi)?;
         Ok(Self { rt })
     }
@@ -565,19 +603,39 @@ impl UnifiedCenterSurface {
         [
             (
                 QuickTileAction::Wifi,
-                D2D_RECT_F { left: 14.0, top: y0, right: 14.0 + w, bottom: y0 + h },
+                D2D_RECT_F {
+                    left: 14.0,
+                    top: y0,
+                    right: 14.0 + w,
+                    bottom: y0 + h,
+                },
             ),
             (
                 QuickTileAction::Bluetooth,
-                D2D_RECT_F { left: 14.0 + w + 8.0, top: y0, right: Self::W_DIP - 14.0, bottom: y0 + h },
+                D2D_RECT_F {
+                    left: 14.0 + w + 8.0,
+                    top: y0,
+                    right: Self::W_DIP - 14.0,
+                    bottom: y0 + h,
+                },
             ),
             (
                 QuickTileAction::Display,
-                D2D_RECT_F { left: 14.0, top: y1, right: 14.0 + w, bottom: y1 + h },
+                D2D_RECT_F {
+                    left: 14.0,
+                    top: y1,
+                    right: 14.0 + w,
+                    bottom: y1 + h,
+                },
             ),
             (
                 QuickTileAction::Sound,
-                D2D_RECT_F { left: 14.0 + w + 8.0, top: y1, right: Self::W_DIP - 14.0, bottom: y1 + h },
+                D2D_RECT_F {
+                    left: 14.0 + w + 8.0,
+                    top: y1,
+                    right: Self::W_DIP - 14.0,
+                    bottom: y1 + h,
+                },
             ),
         ]
     }
@@ -693,9 +751,15 @@ impl UnifiedCenterSurface {
             }
 
             let surf_b = self.rt.CreateSolidColorBrush(&to_d2d(surf_col), None).ok();
-            let border_b = self.rt.CreateSolidColorBrush(&to_d2d(border_col), None).ok();
+            let border_b = self
+                .rt
+                .CreateSolidColorBrush(&to_d2d(border_col), None)
+                .ok();
             let hover_b = self.rt.CreateSolidColorBrush(&to_d2d(hover_col), None).ok();
-            let accent_b = self.rt.CreateSolidColorBrush(&to_d2d(accent_col), None).ok();
+            let accent_b = self
+                .rt
+                .CreateSolidColorBrush(&to_d2d(accent_col), None)
+                .ok();
             let accent_soft_b = self
                 .rt
                 .CreateSolidColorBrush(
@@ -714,7 +778,6 @@ impl UnifiedCenterSurface {
 
             let now = Local::now();
 
-            // 1) Top Header: Date + Active Audio Output Device
             if let Some(ref tb) = text_b {
                 let date_hdr = now.format("%A, %b %d").to_string();
                 let hw: Vec<u16> = date_hdr.encode_utf16().collect();
@@ -751,7 +814,6 @@ impl UnifiedCenterSurface {
                 );
             }
 
-            // 2) Master Volume Row (Core Audio)
             let mr = Self::mute_rect();
             if let Some(ref sb) = surf_b {
                 let mrr = D2D1_ROUNDED_RECT {
@@ -793,30 +855,54 @@ impl UnifiedCenterSurface {
                 self.rt.FillRoundedRectangle(&cone, b);
                 if audio.muted {
                     self.rt.DrawLine(
-                        D2D_POINT_2F { x: cx + 3.2, y: cy - 2.8 },
-                        D2D_POINT_2F { x: cx + 7.0, y: cy + 2.8 },
+                        D2D_POINT_2F {
+                            x: cx + 3.2,
+                            y: cy - 2.8,
+                        },
+                        D2D_POINT_2F {
+                            x: cx + 7.0,
+                            y: cy + 2.8,
+                        },
                         b,
                         1.5,
                         &d2d.round_stroke,
                     );
                     self.rt.DrawLine(
-                        D2D_POINT_2F { x: cx + 7.0, y: cy - 2.8 },
-                        D2D_POINT_2F { x: cx + 3.2, y: cy + 2.8 },
+                        D2D_POINT_2F {
+                            x: cx + 7.0,
+                            y: cy - 2.8,
+                        },
+                        D2D_POINT_2F {
+                            x: cx + 3.2,
+                            y: cy + 2.8,
+                        },
                         b,
                         1.5,
                         &d2d.round_stroke,
                     );
                 } else {
                     self.rt.DrawLine(
-                        D2D_POINT_2F { x: cx + 4.0, y: cy - 2.4 },
-                        D2D_POINT_2F { x: cx + 4.0, y: cy + 2.4 },
+                        D2D_POINT_2F {
+                            x: cx + 4.0,
+                            y: cy - 2.4,
+                        },
+                        D2D_POINT_2F {
+                            x: cx + 4.0,
+                            y: cy + 2.4,
+                        },
                         b,
                         1.4,
                         &d2d.round_stroke,
                     );
                     self.rt.DrawLine(
-                        D2D_POINT_2F { x: cx + 6.6, y: cy - 4.4 },
-                        D2D_POINT_2F { x: cx + 6.6, y: cy + 4.4 },
+                        D2D_POINT_2F {
+                            x: cx + 6.6,
+                            y: cy - 4.4,
+                        },
+                        D2D_POINT_2F {
+                            x: cx + 6.6,
+                            y: cy + 4.4,
+                        },
                         b,
                         1.4,
                         &d2d.round_stroke,
@@ -827,7 +913,11 @@ impl UnifiedCenterSurface {
             let tr = Self::volume_track_rect();
             let cy = (tr.top + tr.bottom) * 0.5;
             let track_w = tr.right - tr.left;
-            let fill_frac = if audio.muted { 0.0 } else { audio.volume.clamp(0.0, 1.0) };
+            let fill_frac = if audio.muted {
+                0.0
+            } else {
+                audio.volume.clamp(0.0, 1.0)
+            };
             let fill_x = tr.left + track_w * fill_frac;
 
             if let Some(ref sb) = surf_b {
@@ -891,7 +981,6 @@ impl UnifiedCenterSurface {
                 );
             }
 
-            // 3) Compact 2x2 Quick Tiles (Wi-Fi, Bluetooth 1-click toggle, Display, Sound)
             for (act, rect) in Self::quick_tile_rects() {
                 let is_active = match act {
                     QuickTileAction::Wifi => radios.wifi_on == Some(true),
@@ -979,18 +1068,19 @@ impl UnifiedCenterSurface {
                 }
             }
 
-            // Divider 1
             if let Some(ref bb) = border_b {
                 self.rt.DrawLine(
                     D2D_POINT_2F { x: 14.0, y: 164.0 },
-                    D2D_POINT_2F { x: Self::W_DIP - 14.0, y: 164.0 },
+                    D2D_POINT_2F {
+                        x: Self::W_DIP - 14.0,
+                        y: 164.0,
+                    },
                     bb,
                     1.0,
                     None,
                 );
             }
 
-            // 4) Live Notifications Header + Clear All
             if let Some(ref tb) = text_b {
                 let nh = if notifs.items.is_empty() {
                     "Notifications".to_string()
@@ -1040,7 +1130,6 @@ impl UnifiedCenterSurface {
                 );
             }
 
-            // Scrollable Notifications List (2 visible cards)
             if !notifs.access_allowed {
                 if let Some(ref mb) = muted_b {
                     let msg: Vec<u16> = "Enable Notification access to view alerts here"
@@ -1161,15 +1250,27 @@ impl UnifiedCenterSurface {
                         let cx = (xr.left + xr.right) * 0.5;
                         let cy = (xr.top + xr.bottom) * 0.5;
                         self.rt.DrawLine(
-                            D2D_POINT_2F { x: cx - 3.5, y: cy - 3.5 },
-                            D2D_POINT_2F { x: cx + 3.5, y: cy + 3.5 },
+                            D2D_POINT_2F {
+                                x: cx - 3.5,
+                                y: cy - 3.5,
+                            },
+                            D2D_POINT_2F {
+                                x: cx + 3.5,
+                                y: cy + 3.5,
+                            },
                             mb,
                             1.4,
                             &d2d.round_stroke,
                         );
                         self.rt.DrawLine(
-                            D2D_POINT_2F { x: cx + 3.5, y: cy - 3.5 },
-                            D2D_POINT_2F { x: cx - 3.5, y: cy + 3.5 },
+                            D2D_POINT_2F {
+                                x: cx + 3.5,
+                                y: cy - 3.5,
+                            },
+                            D2D_POINT_2F {
+                                x: cx - 3.5,
+                                y: cy + 3.5,
+                            },
                             mb,
                             1.4,
                             &d2d.round_stroke,
@@ -1179,7 +1280,9 @@ impl UnifiedCenterSurface {
                 if notifs.items.len() > Self::VISIBLE_CARDS {
                     let track_top = 202.0f32;
                     let track_h = 118.0f32;
-                    let thumb_h = ((Self::VISIBLE_CARDS as f32 / notifs.items.len() as f32) * track_h).clamp(20.0, track_h);
+                    let thumb_h = ((Self::VISIBLE_CARDS as f32 / notifs.items.len() as f32)
+                        * track_h)
+                        .clamp(20.0, track_h);
                     let frac = (eff_scroll as f32 / max_scroll.max(1) as f32).clamp(0.0, 1.0);
                     let thumb_y = track_top + (track_h - thumb_h) * frac;
                     if let Some(ref bb) = border_b {
@@ -1198,18 +1301,19 @@ impl UnifiedCenterSurface {
                 }
             }
 
-            // Divider 2
             if let Some(ref bb) = border_b {
                 self.rt.DrawLine(
                     D2D_POINT_2F { x: 14.0, y: 330.0 },
-                    D2D_POINT_2F { x: Self::W_DIP - 14.0, y: 330.0 },
+                    D2D_POINT_2F {
+                        x: Self::W_DIP - 14.0,
+                        y: 330.0,
+                    },
                     bb,
                     1.0,
                     None,
                 );
             }
 
-            // 5) Compact Mini Calendar with < > Month Navigation
             let cur_total_months = now.year() * 12 + (now.month() as i32 - 1) + month_offset;
             let year = cur_total_months.div_euclid(12);
             let month = (cur_total_months.rem_euclid(12) + 1) as u32;
@@ -1231,7 +1335,10 @@ impl UnifiedCenterSurface {
                 );
             }
 
-            for (rect, is_next) in [(Self::cal_prev_rect(), false), (Self::cal_next_rect(), true)] {
+            for (rect, is_next) in [
+                (Self::cal_prev_rect(), false),
+                (Self::cal_next_rect(), true),
+            ] {
                 if let Some(ref sb) = surf_b {
                     let br = D2D1_ROUNDED_RECT {
                         rect,
@@ -1245,7 +1352,10 @@ impl UnifiedCenterSurface {
                     let cy = (rect.top + rect.bottom) * 0.5;
                     let dx = if is_next { 2.0 } else { -2.0 };
                     self.rt.DrawLine(
-                        D2D_POINT_2F { x: cx - dx, y: cy - 3.2 },
+                        D2D_POINT_2F {
+                            x: cx - dx,
+                            y: cy - 3.2,
+                        },
                         D2D_POINT_2F { x: cx + dx, y: cy },
                         tb,
                         1.5,
@@ -1253,7 +1363,10 @@ impl UnifiedCenterSurface {
                     );
                     self.rt.DrawLine(
                         D2D_POINT_2F { x: cx + dx, y: cy },
-                        D2D_POINT_2F { x: cx - dx, y: cy + 3.2 },
+                        D2D_POINT_2F {
+                            x: cx - dx,
+                            y: cy + 3.2,
+                        },
                         tb,
                         1.5,
                         &d2d.round_stroke,
@@ -1347,10 +1460,6 @@ impl UnifiedCenterSurface {
     }
 }
 
-// ============================================================================
-// 4. DEDICATED RICH MUSIC CARD SURFACE (Cover Art + Seekable Timeline + Controls)
-// ============================================================================
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaCardHover {
     None,
@@ -1369,7 +1478,13 @@ impl MediaCardSurface {
     pub const W_DIP: f32 = 316.0;
     pub const H_DIP: f32 = 178.0;
 
-    pub fn new(d2d: &D2DContext, hwnd: HWND, w_px: u32, h_px: u32, dpi: u32) -> Result<Self, String> {
+    pub fn new(
+        d2d: &D2DContext,
+        hwnd: HWND,
+        w_px: u32,
+        h_px: u32,
+        dpi: u32,
+    ) -> Result<Self, String> {
         let rt = create_software_rt(d2d, hwnd, w_px, h_px, dpi)?;
         Ok(Self {
             rt,
@@ -1402,9 +1517,24 @@ impl MediaCardSurface {
         let y0 = 134.0;
         let y1 = 166.0;
         (
-            D2D_RECT_F { left: cx - 64.0, top: y0, right: cx - 28.0, bottom: y1 },
-            D2D_RECT_F { left: cx - 18.0, top: y0 - 2.0, right: cx + 18.0, bottom: y1 + 2.0 },
-            D2D_RECT_F { left: cx + 28.0, top: y0, right: cx + 64.0, bottom: y1 },
+            D2D_RECT_F {
+                left: cx - 64.0,
+                top: y0,
+                right: cx - 28.0,
+                bottom: y1,
+            },
+            D2D_RECT_F {
+                left: cx - 18.0,
+                top: y0 - 2.0,
+                right: cx + 18.0,
+                bottom: y1 + 2.0,
+            },
+            D2D_RECT_F {
+                left: cx + 28.0,
+                top: y0,
+                right: cx + 64.0,
+                bottom: y1,
+            },
         )
     }
 
@@ -1480,14 +1610,19 @@ impl MediaCardSurface {
             }
 
             let surf_b = self.rt.CreateSolidColorBrush(&to_d2d(surf_col), None).ok();
-            let border_b = self.rt.CreateSolidColorBrush(&to_d2d(border_col), None).ok();
+            let border_b = self
+                .rt
+                .CreateSolidColorBrush(&to_d2d(border_col), None)
+                .ok();
             let hover_b = self.rt.CreateSolidColorBrush(&to_d2d(hover_col), None).ok();
-            let accent_b = self.rt.CreateSolidColorBrush(&to_d2d(accent_col), None).ok();
+            let accent_b = self
+                .rt
+                .CreateSolidColorBrush(&to_d2d(accent_col), None)
+                .ok();
             let text_b = self.rt.CreateSolidColorBrush(&to_d2d(text_col), None).ok();
             let muted_b = self.rt.CreateSolidColorBrush(&to_d2d(muted_col), None).ok();
             let bg_b = self.rt.CreateSolidColorBrush(&to_d2d(bg_col), None).ok();
 
-            // 76x76 rounded Album Art cover
             let art_r = D2D_RECT_F {
                 left: 16.0,
                 top: 16.0,
@@ -1524,7 +1659,6 @@ impl MediaCardSurface {
                 }
             }
 
-            // Right metadata column: Source App badge, Title, Artist · Album
             let tx = 104.0;
             let tr_right = Self::W_DIP - 16.0;
 
@@ -1604,7 +1738,6 @@ impl MediaCardSurface {
                 );
             }
 
-            // Live seekable timeline bar + timestamps
             let tl = Self::timeline_rect();
             let cy = tl.top + 6.0;
             let bar_w = tl.right - tl.left;
@@ -1691,7 +1824,6 @@ impl MediaCardSurface {
                 );
             }
 
-            // Transport buttons: Prev, Accent Play/Pause circle, Next
             let (prev_r, play_r, next_r) = Self::transport_rects();
 
             if hover == MediaCardHover::Prev {
@@ -1720,7 +1852,10 @@ impl MediaCardSurface {
             if let Some(ref ab) = accent_b {
                 self.rt.FillEllipse(
                     &D2D1_ELLIPSE {
-                        point: D2D_POINT_2F { x: play_cx, y: play_cy },
+                        point: D2D_POINT_2F {
+                            x: play_cx,
+                            y: play_cy,
+                        },
                         radiusX: 16.5,
                         radiusY: 16.5,
                     },
@@ -1756,10 +1891,6 @@ impl MediaCardSurface {
     }
 }
 
-// ============================================================================
-// 5. COMPACT HOVER TOOLTIP SURFACE (Native Windows Taskbar Parity)
-// ============================================================================
-
 pub struct TooltipSurface {
     rt: ID2D1HwndRenderTarget,
 }
@@ -1767,7 +1898,13 @@ pub struct TooltipSurface {
 impl TooltipSurface {
     pub const H_DIP: f32 = 26.0;
 
-    pub fn new(d2d: &D2DContext, hwnd: HWND, w_px: u32, h_px: u32, dpi: u32) -> Result<Self, String> {
+    pub fn new(
+        d2d: &D2DContext,
+        hwnd: HWND,
+        w_px: u32,
+        h_px: u32,
+        dpi: u32,
+    ) -> Result<Self, String> {
         let rt = create_software_rt(d2d, hwnd, w_px, h_px, dpi)?;
         Ok(Self { rt })
     }

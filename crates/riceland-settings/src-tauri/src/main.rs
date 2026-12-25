@@ -68,7 +68,7 @@ fn enumerate_monitors() -> Vec<MonitorSummary> {
         let ptr = &mut list as *mut Vec<MonitorSummary>;
         let _ = EnumDisplayMonitors(HDC::default(), None, Some(mon_cb), LPARAM(ptr as isize));
     }
-    list.sort_by(|a, b| b.is_primary.cmp(&a.is_primary));
+    list.sort_by_key(|m| !m.is_primary);
     list
 }
 

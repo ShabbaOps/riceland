@@ -13,7 +13,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, FindWindowW, ShowWindow, SW_HIDE, SW_SHOW, SW_SHOWNA,
 };
 
-/// Saved original taskbar auto-hide state (-1 = not yet saved, 0 = normal, 1 = autohide)
 static ORIGINAL_TASKBAR_STATE: AtomicI32 = AtomicI32::new(-1);
 
 fn set_windows_taskbar_autohide(enable: bool) {
@@ -40,14 +39,10 @@ fn set_windows_taskbar_autohide(enable: bool) {
     }
 }
 
-/// Expands all monitors' Windows work areas to 100% fullscreen cleanly by toggling
-/// Windows' native AppBar auto-hide state while Shell_TrayWnd is hidden.
-/// Automatically resizes already-maximized windows to fill 100% of every display!
 pub fn expand_work_areas_to_fullscreen() {
     set_windows_taskbar_autohide(true);
 }
 
-/// Restores the user's original Windows taskbar auto-hide state & work areas.
 pub fn restore_work_areas() {
     let orig = ORIGINAL_TASKBAR_STATE.load(Ordering::SeqCst);
     let want_autohide = if orig == -1 { false } else { orig != 0 };
@@ -74,7 +69,6 @@ fn collect_secondary_taskbars() -> Vec<HWND> {
     list
 }
 
-/// Hides the native Windows primary taskbar and all secondary-monitor taskbars.
 pub fn hide_native_taskbars() {
     let secondaries = collect_secondary_taskbars();
     unsafe {
@@ -89,7 +83,6 @@ pub fn hide_native_taskbars() {
     }
 }
 
-/// Restores native Windows taskbars and original monitor work areas.
 pub fn restore_native_taskbars() {
     restore_work_areas();
     let secondaries = collect_secondary_taskbars();
@@ -105,8 +98,6 @@ pub fn restore_native_taskbars() {
     }
 }
 
-/// Temporarily reveals the Windows taskbar and opens the real Windows System Tray overflow
-/// (Win+B, Enter) so the user can interact with any tray icon (Twinkle Tray, WARP, etc.).
 #[allow(dead_code)]
 pub fn open_windows_tray_overflow() {
     unsafe {
@@ -155,7 +146,6 @@ fn send_key_combo(keys: &[VIRTUAL_KEY]) {
     }
 }
 
-/// RAII guard ensuring native taskbars & work areas are always restored when Riceland exits.
 pub struct TaskbarGuard;
 
 impl Drop for TaskbarGuard {

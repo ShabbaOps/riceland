@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use windows::core::{w, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
@@ -29,8 +29,6 @@ pub struct TrayAppItem {
     pub is_riceland: bool,
 }
 
-/// Discovers currently running Windows system tray apps by intersecting live running processes
-/// with HKCU\Control Panel\NotifyIconSettings — never touches Shell_TrayWnd!
 pub fn collect_running_tray_apps() -> Vec<TrayAppItem> {
     let running = enumerate_running_processes();
     let reg_entries = read_notify_icon_settings();
@@ -38,7 +36,6 @@ pub fn collect_running_tray_apps() -> Vec<TrayAppItem> {
     let mut seen_exes: HashSet<String> = HashSet::new();
     let mut items: Vec<TrayAppItem> = Vec::new();
 
-    // Always include Riceland first for quick Settings access
     if let Ok(self_exe) = std::env::current_exe() {
         let p = self_exe.to_string_lossy().to_string();
         seen_exes.insert("riceland.exe".into());
@@ -72,9 +69,8 @@ pub fn collect_running_tray_apps() -> Vec<TrayAppItem> {
         }
     }
 
-    // Sort alphabetically after Riceland
     if items.len() > 1 {
-        items[1..].sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        items[1..].sort_by_key(|a| a.name.to_lowercase());
     }
     items
 }
@@ -82,7 +78,10 @@ pub fn collect_running_tray_apps() -> Vec<TrayAppItem> {
 fn clean_tooltip(raw_tooltip: &str, exe_path: &str) -> String {
     let first_line = raw_tooltip
         .lines()
-        .map(|l| l.trim().trim_matches(|c: char| c.is_control() || c == '\u{202a}' || c == '\u{202c}'))
+        .map(|l| {
+            l.trim()
+                .trim_matches(|c: char| c.is_control() || c == '\u{202a}' || c == '\u{202c}')
+        })
         .find(|l| !l.is_empty())
         .unwrap_or("");
     if !first_line.is_empty() && first_line.len() <= 36 {
@@ -122,9 +121,9 @@ fn enumerate_running_processes() -> HashMap<String, (u32, String)> {
                     .position(|&c| c == 0)
                     .unwrap_or(entry.szExeFile.len());
                 let fname = String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase();
-                if !map.contains_key(&fname) {
+                if let std::collections::hash_map::Entry::Vacant(e) = map.entry(fname) {
                     if let Some(full) = query_process_path(entry.th32ProcessID) {
-                        map.insert(fname, (entry.th32ProcessID, full));
+                        e.insert((entry.th32ProcessID, full));
                     }
                 }
                 if Process32NextW(snap, &mut entry).is_err() {
@@ -156,7 +155,6 @@ unsafe fn query_process_path(pid: u32) -> Option<String> {
     }
 }
 
-/// Reads (lowercase exe filename, best tooltip) pairs from HKCU\Control Panel\NotifyIconSettings.
 fn read_notify_icon_settings() -> Vec<(String, String)> {
     let mut best_by_file: HashMap<String, String> = HashMap::new();
     unsafe {
@@ -194,15 +192,7 @@ fn read_notify_icon_settings() -> Vec<(String, String)> {
             index += 1;
 
             let mut sub = HKEY::default();
-            if RegOpenKeyExW(
-                root,
-                PCWSTR(name_buf.as_ptr()),
-                0,
-                KEY_READ,
-                &mut sub,
-            )
-            .is_ok()
-            {
+            if RegOpenKeyExW(root, PCWSTR(name_buf.as_ptr()), 0, KEY_READ, &mut sub).is_ok() {
                 if let Some(exe_path) = query_reg_string(sub, w!("ExecutablePath")) {
                     if let Some(fname) = Path::new(&exe_path)
                         .file_name()
@@ -252,7 +242,6 @@ unsafe fn query_reg_string(hkey: HKEY, name: PCWSTR) -> Option<String> {
     }
 }
 
-/// Activates a tray app: focuses its existing window if found, otherwise triggers its single-instance exe.
 pub fn activate_tray_app(item: &TrayAppItem) {
     struct FindCtx {
         pid: u32,
@@ -268,7 +257,6 @@ pub fn activate_tray_app(item: &TrayAppItem) {
         let mut wpid = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut wpid));
         if wpid == ctx.pid {
-            // Check for a real titled window belonging to this tray process
             let mut title = [0u16; 64];
             if windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(hwnd, &mut title) > 0 {
                 ctx.found = Some(hwnd);
@@ -291,8 +279,6 @@ pub fn activate_tray_app(item: &TrayAppItem) {
         }
     }
 
-    // Fallback: re-invoke exe (most tray apps like Twinkle Tray, Everything, PowerToys, WARP
-    // detect single-instance and pop open their main UI cleanly!)
     if !item.exe_path.is_empty() {
         launch_app(&item.exe_path, "");
     }

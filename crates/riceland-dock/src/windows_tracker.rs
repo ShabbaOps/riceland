@@ -4,7 +4,7 @@ use std::path::Path;
 
 use riceland_core::{expand_env_vars, Config, PinnedApp, WindowFilterMode};
 use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::Threading::{
@@ -50,7 +50,6 @@ impl DockItem {
     }
 
     pub fn primary_hwnd(&self) -> Option<HWND> {
-        // Prefer foreground window in group, else first window
         self.windows
             .iter()
             .find(|w| w.is_foreground)
@@ -70,7 +69,10 @@ pub fn enumerate_user_windows() -> Vec<TrackedWindow> {
     };
 
     unsafe {
-        let _ = EnumWindows(Some(enum_win_proc), LPARAM(&mut ctx as *mut EnumCtx as isize));
+        let _ = EnumWindows(
+            Some(enum_win_proc),
+            LPARAM(&mut ctx as *mut EnumCtx as isize),
+        );
     }
 
     ctx.out
@@ -100,7 +102,6 @@ unsafe extern "system" fn enum_win_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         return BOOL(1);
     }
 
-    // Skip cloaked UWP / other-virtual-desktop windows
     let mut cloaked: u32 = 0;
     if DwmGetWindowAttribute(
         hwnd,
@@ -114,7 +115,6 @@ unsafe extern "system" fn enum_win_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         return BOOL(1);
     }
 
-    // Skip Windows shell desktop/taskbar classes
     let mut class_buf = [0u16; 128];
     let clen = GetClassNameW(hwnd, &mut class_buf) as usize;
     if clen > 0 {
@@ -147,7 +147,6 @@ unsafe extern "system" fn enum_win_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         .unwrap_or("")
         .to_lowercase();
 
-    // Skip explorer's hidden shell experience hosts
     if matches!(
         exe_name.as_str(),
         "shellexperiencehost.exe"
@@ -215,7 +214,6 @@ fn normalized_exe_key(path: &str) -> String {
         .to_lowercase()
 }
 
-/// Returns true if a foreground window on this monitor is in true fullscreen mode (covers entire monitor rect).
 pub fn has_fullscreen_window_on_monitor(
     all_windows: &[TrackedWindow],
     monitor_hmonitor: isize,
@@ -232,8 +230,6 @@ pub fn has_fullscreen_window_on_monitor(
     })
 }
 
-/// Builds the ordered list of dock items for a specific monitor, preserving stable insertion order
-/// so open apps never swap positions when focus changes.
 pub fn build_dock_items_for_monitor(
     config: &Config,
     all_windows: &[TrackedWindow],
@@ -260,7 +256,6 @@ pub fn build_dock_items_for_monitor(
     let mut pinned_items: Vec<DockItem> = Vec::new();
     let mut matched_hwnds: Vec<isize> = Vec::new();
 
-    // 1) Pinned apps first (always in config order)
     for pin in &config.pinned_apps {
         let expanded = expand_env_vars(&pin.path);
         let pin_key = normalized_exe_key(&expanded);
@@ -284,7 +279,6 @@ pub fn build_dock_items_for_monitor(
         });
     }
 
-    // 2) Unpinned running apps grouped by exe_name
     let mut unpinned_items: Vec<DockItem> = Vec::new();
     for w in &visible_windows {
         if matched_hwnds.contains(&w.hwnd) {
@@ -320,9 +314,6 @@ pub fn build_dock_items_for_monitor(
         }
     }
 
-    // Maintain stable insertion order for unpinned apps:
-    // keep existing keys in their original slots, append newly opened apps at the end,
-    // and remove apps that are no longer open on this monitor.
     let active_keys: Vec<String> = unpinned_items.iter().map(|it| it.key.clone()).collect();
     stable_order.retain(|k| active_keys.contains(k));
     for k in &active_keys {
@@ -337,7 +328,6 @@ pub fn build_dock_items_for_monitor(
             .unwrap_or(usize::MAX)
     });
 
-    // Also sort windows inside each group by HWND for deterministic cycling
     for it in pinned_items.iter_mut().chain(unpinned_items.iter_mut()) {
         it.windows.sort_by_key(|w| w.hwnd);
     }
@@ -365,7 +355,6 @@ pub fn activate_or_toggle_item(item: &DockItem) {
             } else if fg == hwnd && item.windows.len() == 1 {
                 let _ = ShowWindow(hwnd, SW_MINIMIZE);
             } else if fg == hwnd && item.windows.len() > 1 {
-                // Cycle to next window in group
                 if let Some(pos) = item.windows.iter().position(|w| w.hwnd == hwnd.0 as isize) {
                     let next = &item.windows[(pos + 1) % item.windows.len()];
                     let nhwnd = HWND(next.hwnd as *mut core::ffi::c_void);

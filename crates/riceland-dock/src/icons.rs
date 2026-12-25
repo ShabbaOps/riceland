@@ -15,9 +15,9 @@ use windows::Win32::UI::Shell::{
     SIIGBF_ICONONLY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIconFromResourceEx, DestroyIcon, GetClassLongPtrW, GetIconInfo, LookupIconIdFromDirectoryEx,
-    SendMessageTimeoutW, GCLP_HICON, GCLP_HICONSM, HICON, ICONINFO, ICON_BIG, ICON_SMALL2,
-    LR_DEFAULTCOLOR, SMTO_ABORTIFHUNG, WM_GETICON,
+    CreateIconFromResourceEx, DestroyIcon, GetClassLongPtrW, GetIconInfo,
+    LookupIconIdFromDirectoryEx, SendMessageTimeoutW, GCLP_HICON, GCLP_HICONSM, HICON, ICONINFO,
+    ICON_BIG, ICON_SMALL2, LR_DEFAULTCOLOR, SMTO_ABORTIFHUNG, WM_GETICON,
 };
 
 pub static EMBEDDED_ICO: &[u8] = include_bytes!("../../../assets/riceland.ico");
@@ -26,7 +26,6 @@ pub static EMBEDDED_ICO: &[u8] = include_bytes!("../../../assets/riceland.ico");
 pub struct IconBitmap {
     pub width: u32,
     pub height: u32,
-    /// Premultiplied 32-bit BGRA pixels (Direct2D native format)
     pub bgra: Vec<u8>,
 }
 
@@ -54,7 +53,6 @@ impl IconCache {
             return bmp.clone();
         }
 
-        // 1) Try exe shell icon first (usually crispest 32x32/48x48 high-DPI icon)
         let extracted = if !exe_path.is_empty() {
             extract_icon_from_path(exe_path).or_else(|| extract_icon_from_hwnd(hwnd))
         } else {
@@ -101,7 +99,6 @@ impl IconCache {
     }
 }
 
-/// Loads our embedded riceland.ico as a native HICON at the requested pixel size.
 pub fn load_embedded_hicon(desired_size: i32) -> Option<HICON> {
     unsafe {
         let offset = LookupIconIdFromDirectoryEx(
@@ -170,8 +167,6 @@ fn extract_icon_from_path(path: &str) -> Option<IconBitmap> {
         .chain(std::iter::once(0))
         .collect();
     unsafe {
-        // First try SHIL_EXTRALARGE (48x48) via SHGetImageList — sharp high-DPI icons
-        // AND automatically omits the Windows .lnk shortcut arrow overlay!
         let mut shfi_idx = SHFILEINFOW::default();
         let res_idx = SHGetFileInfoW(
             PCWSTR(wide.as_ptr()),
@@ -194,7 +189,6 @@ fn extract_icon_from_path(path: &str) -> Option<IconBitmap> {
             }
         }
 
-        // Fallback: standard SHGetFileInfoW icon
         let mut shfi = SHFILEINFOW::default();
         let res = SHGetFileInfoW(
             PCWSTR(wide.as_ptr()),
@@ -247,14 +241,16 @@ unsafe fn hbitmap_to_bgra(hbmp: HBITMAP) -> Option<IconBitmap> {
     let w = bm.bmWidth as u32;
     let h = bm.bmHeight as u32;
     let mut pixels = vec![0u8; (w * h * 4) as usize];
-    let mut bmi = BITMAPINFO::default();
-    bmi.bmiHeader = BITMAPINFOHEADER {
-        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-        biWidth: w as i32,
-        biHeight: -(h as i32),
-        biPlanes: 1,
-        biBitCount: 32,
-        biCompression: BI_RGB.0,
+    let mut bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w as i32,
+            biHeight: -(h as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let hdc = CreateCompatibleDC(None);
@@ -271,13 +267,13 @@ unsafe fn hbitmap_to_bgra(hbmp: HBITMAP) -> Option<IconBitmap> {
     if lines <= 0 {
         return None;
     }
-    let has_alpha = pixels.chunks_exact(4).any(|p| p[3] != 0);
+    let has_alpha = pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
     if !has_alpha {
-        for px in pixels.chunks_exact_mut(4) {
+        for px in pixels.as_chunks_mut::<4>().0 {
             px[3] = 255;
         }
     }
-    for px in pixels.chunks_exact_mut(4) {
+    for px in pixels.as_chunks_mut::<4>().0 {
         let a = px[3] as u32;
         px[0] = ((px[0] as u32 * a) / 255) as u8;
         px[1] = ((px[1] as u32 * a) / 255) as u8;
@@ -310,14 +306,16 @@ unsafe fn hicon_to_bgra(hicon: HICON) -> Option<IconBitmap> {
             let h = bm.bmHeight as u32;
             let mut pixels = vec![0u8; (w * h * 4) as usize];
 
-            let mut bmi = BITMAPINFO::default();
-            bmi.bmiHeader = BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w as i32,
-                biHeight: -(h as i32), // top-down
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
+            let mut bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w as i32,
+                    biHeight: -(h as i32),
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
                 ..Default::default()
             };
 
@@ -333,8 +331,7 @@ unsafe fn hicon_to_bgra(hicon: HICON) -> Option<IconBitmap> {
             );
 
             if lines > 0 {
-                // Check if icon has non-zero alpha; if all alpha==0, derive alpha from hbmMask
-                let has_alpha = pixels.chunks_exact(4).any(|p| p[3] != 0);
+                let has_alpha = pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
                 if !has_alpha && !info.hbmMask.0.is_null() {
                     let mut mask_pixels = vec![0u8; (w * h * 4) as usize];
                     let _ = GetDIBits(
@@ -346,13 +343,17 @@ unsafe fn hicon_to_bgra(hicon: HICON) -> Option<IconBitmap> {
                         &mut bmi,
                         DIB_RGB_COLORS,
                     );
-                    for (px, m) in pixels.chunks_exact_mut(4).zip(mask_pixels.chunks_exact(4)) {
+                    for (px, m) in pixels
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(mask_pixels.as_chunks::<4>().0.iter())
+                    {
                         px[3] = if m[0] == 0 { 255 } else { 0 };
                     }
                 }
 
-                // Premultiply alpha for Direct2D
-                for px in pixels.chunks_exact_mut(4) {
+                for px in pixels.as_chunks_mut::<4>().0 {
                     let a = px[3] as u32;
                     px[0] = ((px[0] as u32 * a) / 255) as u8;
                     px[1] = ((px[1] as u32 * a) / 255) as u8;
@@ -386,7 +387,6 @@ unsafe fn hicon_to_bgra(hicon: HICON) -> Option<IconBitmap> {
     result
 }
 
-/// Clean translucent glowing glass tile fallback icon (32x32 BGRA premultiplied)
 fn make_fallback_icon() -> IconBitmap {
     let size = 32u32;
     let mut bgra = vec![0u8; (size * size * 4) as usize];

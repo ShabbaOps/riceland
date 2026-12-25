@@ -16,7 +16,6 @@ use crate::windows_tracker::launch_app;
 pub struct StartAppEntry {
     pub name: String,
     pub name_lower: String,
-    /// Either a `.lnk` filesystem path OR `"shell:AppsFolder\\<AUMID>"` for UWP/Store apps.
     pub lnk_path: String,
 }
 
@@ -29,13 +28,10 @@ pub enum PowerAction {
     Shutdown,
 }
 
-/// Scans BOTH Start Menu `.lnk` shortcuts AND Windows `shell:AppsFolder` (UWP/Store apps like
-/// Calculator, Terminal, Settings, Media Player, Photos, Spotify, etc.).
 pub fn index_start_menu_apps() -> Vec<StartAppEntry> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut apps: Vec<StartAppEntry> = Vec::new();
 
-    // 1. Classic Start Menu .lnk shortcuts first (fastest icon lookup via SHIL_EXTRALARGE)
     let mut roots = Vec::new();
     if let Ok(pd) = std::env::var("ProgramData") {
         roots.push(PathBuf::from(pd).join(r"Microsoft\Windows\Start Menu\Programs"));
@@ -47,7 +43,6 @@ pub fn index_start_menu_apps() -> Vec<StartAppEntry> {
         walk_shortcuts(&root, &mut seen, &mut apps);
     }
 
-    // 2. Windows shell:AppsFolder (adds all UWP / Microsoft Store / system apps!)
     collect_apps_folder(&mut seen, &mut apps);
 
     apps.sort_by(|a, b| a.name_lower.cmp(&b.name_lower));
@@ -178,7 +173,10 @@ pub fn filter_start_apps<'a>(apps: &'a [StartAppEntry], query: &str) -> Vec<&'a 
             scored.push((2, app));
         }
     }
-    scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name_lower.cmp(&b.1.name_lower)));
+    scored.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.name_lower.cmp(&b.1.name_lower))
+    });
     scored.into_iter().map(|(_, a)| a).collect()
 }
 

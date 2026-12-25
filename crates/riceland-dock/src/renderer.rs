@@ -23,9 +23,8 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_MEDIUM,
-    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-    DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
 };
 use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -121,7 +120,9 @@ pub fn apply_window_backdrop(
                 GetProcAddress(user32, windows::core::s!("SetWindowCompositionAttribute"))
             {
                 let func: SetWindowCompositionAttributeFn = std::mem::transmute(proc_addr);
-                let (state, flags, color) = if collapsed || appearance.backdrop == BackdropStyle::Solid {
+                let (state, flags, color) = if collapsed
+                    || appearance.backdrop == BackdropStyle::Solid
+                {
                     (ACCENT_DISABLED, 0u32, 0u32)
                 } else {
                     let mut bg = ColorRgba::from_hex(&appearance.background_color);
@@ -170,9 +171,8 @@ pub struct D2DContext {
 impl D2DContext {
     pub fn new() -> Result<Self, String> {
         unsafe {
-            let factory: ID2D1Factory =
-                D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
-                    .map_err(|e| format!("D2D1CreateFactory failed: {e}"))?;
+            let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
+                .map_err(|e| format!("D2D1CreateFactory failed: {e}"))?;
 
             let stroke_props = D2D1_STROKE_STYLE_PROPERTIES {
                 startCap: D2D1_CAP_STYLE_ROUND,
@@ -215,18 +215,36 @@ impl D2DContext {
                 Ok(fmt)
             };
 
-            let clock_format =
-                make_fmt(12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?;
-            let popover_header_format =
-                make_fmt(12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING)?;
-            let popover_label_format =
-                make_fmt(11.0, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_LEADING)?;
-            let popover_value_format =
-                make_fmt(11.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING)?;
-            let popover_sub_format =
-                make_fmt(10.0, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_LEADING)?;
-            let tray_footer_format =
-                make_fmt(11.0, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            let clock_format = make_fmt(
+                12.5,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            )?;
+            let popover_header_format = make_fmt(
+                12.5,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?;
+            let popover_label_format = make_fmt(
+                11.0,
+                DWRITE_FONT_WEIGHT_MEDIUM,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?;
+            let popover_value_format = make_fmt(
+                11.0,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_TRAILING,
+            )?;
+            let popover_sub_format = make_fmt(
+                10.0,
+                DWRITE_FONT_WEIGHT_MEDIUM,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?;
+            let tray_footer_format = make_fmt(
+                11.0,
+                DWRITE_FONT_WEIGHT_MEDIUM,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            )?;
 
             Ok(Self {
                 factory,
@@ -307,7 +325,6 @@ pub fn compute_dock_layout(
     let icon_sz = config.layout.icon_size.clamp(18.0, h - 10.0);
     let scale_ratio = (icon_sz / 26.0).clamp(0.7, 1.4);
 
-    // Dynamic slot width & tight spacing scaled with icon size and taskbar height
     let slot_pad = (icon_sz * 0.28).clamp(5.0, 9.0);
     let slot_w = icon_sz + slot_pad;
     let spacing = (config.layout.icon_spacing * 0.65 * scale_ratio).clamp(2.0, 8.0);
@@ -327,7 +344,6 @@ pub fn compute_dock_layout(
 
     let has_pinned = items.iter().any(|it| it.is_pinned);
     let has_unpinned = items.iter().any(|it| !it.is_pinned);
-    // Tight dynamic gap for the pinned <-> open divider (replaces normal spacing, never stacks!)
     let pinned_div_gap = if has_pinned && has_unpinned {
         (icon_sz * 0.38).clamp(7.0, 12.0)
     } else {
@@ -402,7 +418,6 @@ pub fn compute_dock_layout(
 
     let mut x = pad_x;
 
-    // 0) Far left: Ghost Start Menu + compact inline media controls ([cover] [⏮] [⏯] [⏭])
     let start_rect = D2D_RECT_F {
         left: x,
         top: 7.0,
@@ -461,7 +476,6 @@ pub fn compute_dock_layout(
     let left_divider_x = Some(x + left_div_gap * 0.5);
     x += left_div_gap;
 
-    // 2) Middle: Pinned + Open Apps with tight dynamic pinned <-> open divider
     let mut slots = Vec::with_capacity(n);
     let mut pinned_divider_x = None;
     let mut saw_unpinned = false;
@@ -469,7 +483,6 @@ pub fn compute_dock_layout(
     for (idx, item) in items.iter().enumerate() {
         if !item.is_pinned && has_pinned && !saw_unpinned {
             saw_unpinned = true;
-            // Replace the trailing eff_spacing with eff_pinned_gap so spacing stays tight & symmetric!
             x -= eff_spacing;
             pinned_divider_x = Some(x + eff_pinned_gap * 0.5);
             x += eff_pinned_gap;
@@ -487,7 +500,6 @@ pub fn compute_dock_layout(
         x -= eff_spacing;
     }
 
-    // 3) Right: Simplified Status Cluster (Usage, Tray ^, Clock -> Unified Control & Notifications)
     let right_divider_x = if n > 0 && right_w > 0.0 {
         let d = x + right_div_gap * 0.5;
         x += right_div_gap;
@@ -569,7 +581,6 @@ pub(crate) fn create_software_rt(
     dpi: u32,
 ) -> Result<ID2D1HwndRenderTarget, String> {
     unsafe {
-        // Software Direct2D avoids loading d3d11/dxgi and NVIDIA/AMD GPU drivers (~45 MB RAM saved!)
         let rt_props = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
             pixelFormat: D2D1_PIXEL_FORMAT {
@@ -597,10 +608,6 @@ pub(crate) fn create_software_rt(
     }
 }
 
-/// High-performance zero-jank dock surface backed by `ID2D1DCRenderTarget` + cached 32-bit
-/// premultiplied DIBSection + `UpdateLayeredWindow`.
-/// NEVER resizes the Win32 HWND, NEVER calls `SetWindowRgn`, and NEVER reallocates buffers
-/// during expand/collapse morph animations — enabling silky 120 FPS rendering!
 pub struct DockSurface {
     rt: ID2D1DCRenderTarget,
     dib: CachedLayeredDib,
@@ -663,8 +670,6 @@ impl DockSurface {
         }
     }
 
-    /// Renders the full smooth pill <-> dock morph directly onto the fixed transparent layered canvas
-    /// and atomically swaps it via `UpdateLayeredWindow`.
     #[allow(clippy::too_many_arguments)]
     pub fn render_morph_layered(
         &mut self,
@@ -752,7 +757,6 @@ impl DockSurface {
             let hover_col = ColorRgba::from_hex(&config.appearance.hover_pill_color);
             let text_col = ColorRgba::from_hex(&config.appearance.text_color);
 
-            // Smooth pill -> matte dock container morph (color, radius, border)
             let k_bg = (t / 0.50).clamp(0.0, 1.0);
             let pill_r = surface_col.r * 0.65 + accent_col.r * 0.35;
             let pill_g = surface_col.g * 0.65 + accent_col.g * 0.35;
@@ -794,7 +798,6 @@ impl DockSurface {
             }
 
             if content_t > 0.01 {
-                // Smoothly fade & uniformly scale dock contents inside the morphing rounded clip!
                 let cur_cx = (cur_rect_dip.left + cur_rect_dip.right) * 0.5;
                 let cur_cy = (cur_rect_dip.top + cur_rect_dip.bottom) * 0.5;
                 let u_scale = 0.88 + 0.12 * content_t;
@@ -820,7 +823,6 @@ impl DockSurface {
                     }
                 }
 
-                // Map local dock coords (0..fw, 0..fh) centered into cur_rect_dip with uniform scale
                 let tx = cur_cx - (fw * 0.5) * u_scale;
                 let ty = cur_cy - (fh * 0.5) * u_scale;
                 self.rt.SetTransform(&Matrix3x2 {
@@ -834,13 +836,15 @@ impl DockSurface {
 
                 let rt_base: &ID2D1RenderTarget = &self.rt;
 
-            if let Ok(div_brush) = self.rt.CreateSolidColorBrush(&to_d2d(border_col), None) {
-                for opt_x in [
-                    layout.left_divider_x,
-                    layout.pinned_divider_x,
-                    layout.right_divider_x,
-                ] {
-                    if let Some(dx) = opt_x {
+                if let Ok(div_brush) = self.rt.CreateSolidColorBrush(&to_d2d(border_col), None) {
+                    for dx in [
+                        layout.left_divider_x,
+                        layout.pinned_divider_x,
+                        layout.right_divider_x,
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
                         self.rt.DrawLine(
                             D2D_POINT_2F { x: dx, y: h * 0.27 },
                             D2D_POINT_2F { x: dx, y: h * 0.73 },
@@ -850,371 +854,395 @@ impl DockSurface {
                         );
                     }
                 }
-            }
 
-            let text_brush = self.rt.CreateSolidColorBrush(&to_d2d(text_col), None).ok();
-            let surf_brush = self.rt.CreateSolidColorBrush(&to_d2d(surface_col), None).ok();
-            let hover_brush = self.rt.CreateSolidColorBrush(&to_d2d(hover_col), None).ok();
-            let accent_brush = self.rt.CreateSolidColorBrush(&to_d2d(accent_col), None).ok();
-            let border_solid_brush = self.rt.CreateSolidColorBrush(&to_d2d(border_col), None).ok();
-
-            // Far left: Ghost 4-square Start Menu button (pill only on hover/active!)
-            {
-                let sr = layout.start_rect;
-                let is_on = active_panel == ActivePanel::Start;
-                if hover_widget == HoverWidget::Start || is_on {
-                    if let Some(sb) = hover_brush.as_ref().or(surf_brush.as_ref()) {
-                        let bg = D2D1_ROUNDED_RECT {
-                            rect: sr,
-                            radiusX: 7.0,
-                            radiusY: 7.0,
-                        };
-                        self.rt.FillRoundedRectangle(&bg, sb);
-                    }
-                }
-                if let Some(ref tb) = text_brush {
-                    let cx = (sr.left + sr.right) * 0.5;
-                    let cy = (sr.top + sr.bottom) * 0.5;
-                    let b = if is_on {
-                        accent_brush.as_ref().unwrap_or(tb)
-                    } else {
-                        tb
-                    };
-                    draw_start_icon(rt_base, cx, cy, b);
-                }
-            }
-
-            // Left: Compact inline media pill with center-cropped album cover BEHIND [⏮ ⏸ ⏭ ⌃]!
-            if let Some(ref m) = layout.media {
-                let is_card_open = active_panel == ActivePanel::Media;
-                let any_media_hover = matches!(
-                    hover_widget,
-                    HoverWidget::MediaPrev
-                        | HoverWidget::MediaPlayPause
-                        | HoverWidget::MediaNext
-                        | HoverWidget::MediaExpand
-                );
-                let pill_rr = D2D1_ROUNDED_RECT {
-                    rect: m.container,
-                    radiusX: 7.0,
-                    radiusY: 7.0,
-                };
-
-                if let Some(ref cover_bmp) = media_cover_bmp {
-                    // Center-crop square cover to fill the pill cleanly without stretching
-                    draw_rounded_bitmap_cover(rt_base, &d2d.factory, cover_bmp, m.container, 7.0);
-                    // Matte dark scrim so crisp transport glyphs pop on ANY album cover
-                    let scrim_alpha = if any_media_hover || is_card_open { 0.62 } else { 0.50 };
-                    if let Ok(scrim) = self.rt.CreateSolidColorBrush(
-                        &D2D1_COLOR_F {
-                            r: bg_col.r * 0.55,
-                            g: bg_col.g * 0.55,
-                            b: bg_col.b * 0.55,
-                            a: scrim_alpha,
-                        },
-                        None,
-                    ) {
-                        self.rt.FillRoundedRectangle(&pill_rr, &scrim);
-                    }
-                } else if let Some(ref sb) = surf_brush {
-                    self.rt.FillRoundedRectangle(&pill_rr, sb);
-                }
-
-                // Crisp border around the cover pill
-                if let Some(bb) = if is_card_open {
-                    accent_brush.as_ref()
-                } else {
-                    border_solid_brush.as_ref()
-                } {
-                    self.rt.DrawRoundedRectangle(&pill_rr, bb, 1.0, None);
-                }
-
-                // Subtle translucent highlight on the specific hovered transport button
-                let hovered_r = match hover_widget {
-                    HoverWidget::MediaPrev => Some(m.prev),
-                    HoverWidget::MediaPlayPause => Some(m.play_pause),
-                    HoverWidget::MediaNext => Some(m.next),
-                    HoverWidget::MediaExpand => Some(m.expand),
-                    _ => None,
-                };
-                if let Some(hr) = hovered_r {
-                    if let Ok(hl) = self.rt.CreateSolidColorBrush(
-                        &D2D1_COLOR_F {
-                            r: 1.0,
-                            g: 1.0,
-                            b: 1.0,
-                            a: 0.16,
-                        },
-                        None,
-                    ) {
-                        let rr = D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F {
-                                left: hr.left,
-                                top: hr.top + 3.0,
-                                right: hr.right,
-                                bottom: hr.bottom - 3.0,
-                            },
-                            radiusX: 5.0,
-                            radiusY: 5.0,
-                        };
-                        self.rt.FillRoundedRectangle(&rr, &hl);
-                    }
-                }
-
-                let white_b = self
+                let text_brush = self.rt.CreateSolidColorBrush(&to_d2d(text_col), None).ok();
+                let surf_brush = self
                     .rt
-                    .CreateSolidColorBrush(
-                        &D2D1_COLOR_F {
-                            r: 0.96,
-                            g: 0.97,
-                            b: 1.0,
-                            a: 0.96,
-                        },
-                        None,
-                    )
+                    .CreateSolidColorBrush(&to_d2d(surface_col), None)
                     .ok();
-                let icon_b = if media_cover_bmp.is_some() {
-                    white_b.as_ref().or(text_brush.as_ref())
-                } else {
-                    text_brush.as_ref()
-                };
+                let hover_brush = self.rt.CreateSolidColorBrush(&to_d2d(hover_col), None).ok();
+                let accent_brush = self
+                    .rt
+                    .CreateSolidColorBrush(&to_d2d(accent_col), None)
+                    .ok();
+                let border_solid_brush = self
+                    .rt
+                    .CreateSolidColorBrush(&to_d2d(border_col), None)
+                    .ok();
 
-                if let Some(tb) = icon_b {
-                    draw_prev_icon(
-                        rt_base,
-                        &d2d.factory,
-                        (m.prev.left + m.prev.right) * 0.5,
-                        (m.prev.top + m.prev.bottom) * 0.5,
-                        tb,
-                    );
-                    let p_cx = (m.play_pause.left + m.play_pause.right) * 0.5;
-                    let p_cy = (m.play_pause.top + m.play_pause.bottom) * 0.5;
-                    if media.is_playing {
-                        draw_pause_icon(rt_base, p_cx, p_cy, tb);
-                    } else {
-                        draw_play_icon(rt_base, &d2d.factory, p_cx, p_cy, tb);
+                {
+                    let sr = layout.start_rect;
+                    let is_on = active_panel == ActivePanel::Start;
+                    if hover_widget == HoverWidget::Start || is_on {
+                        if let Some(sb) = hover_brush.as_ref().or(surf_brush.as_ref()) {
+                            let bg = D2D1_ROUNDED_RECT {
+                                rect: sr,
+                                radiusX: 7.0,
+                                radiusY: 7.0,
+                            };
+                            self.rt.FillRoundedRectangle(&bg, sb);
+                        }
                     }
-                    draw_next_icon(
-                        rt_base,
-                        &d2d.factory,
-                        (m.next.left + m.next.right) * 0.5,
-                        (m.next.top + m.next.bottom) * 0.5,
-                        tb,
-                    );
-                    // Micro chevron inside the same cover pill to open the full Music Card
-                    let ex_cx = (m.expand.left + m.expand.right) * 0.5;
-                    let ex_cy = (m.expand.top + m.expand.bottom) * 0.5;
-                    let eb = if is_card_open {
-                        accent_brush.as_ref().unwrap_or(tb)
-                    } else {
-                        tb
-                    };
-                    let dy_tip = if is_card_open { 2.0 } else { -2.0 };
-                    let dy_edge = -dy_tip;
-                    self.rt.DrawLine(
-                        D2D_POINT_2F { x: ex_cx - 3.0, y: ex_cy + dy_edge },
-                        D2D_POINT_2F { x: ex_cx, y: ex_cy + dy_tip },
-                        eb,
-                        1.5,
-                        &d2d.round_stroke,
-                    );
-                    self.rt.DrawLine(
-                        D2D_POINT_2F { x: ex_cx, y: ex_cy + dy_tip },
-                        D2D_POINT_2F { x: ex_cx + 3.0, y: ex_cy + dy_edge },
-                        eb,
-                        1.5,
-                        &d2d.round_stroke,
-                    );
+                    if let Some(ref tb) = text_brush {
+                        let cx = (sr.left + sr.right) * 0.5;
+                        let cy = (sr.top + sr.bottom) * 0.5;
+                        let b = if is_on {
+                            accent_brush.as_ref().unwrap_or(tb)
+                        } else {
+                            tb
+                        };
+                        draw_start_icon(rt_base, cx, cy, b);
+                    }
                 }
-            }
 
-            // Middle: App icons
-            let base_icon_sz = config.layout.icon_size.clamp(18.0, h - 10.0);
-            for (idx, slot) in layout.slots.iter().enumerate() {
-                let item = &items[idx];
-                let hover_t = hover_amounts.get(idx).copied().unwrap_or(0.0).clamp(0.0, 1.0);
-                let cx = (slot.rect.left + slot.rect.right) * 0.5;
-                let cy = (slot.rect.top + slot.rect.bottom) * 0.5 - 1.5;
+                if let Some(ref m) = layout.media {
+                    let is_card_open = active_panel == ActivePanel::Media;
+                    let any_media_hover = matches!(
+                        hover_widget,
+                        HoverWidget::MediaPrev
+                            | HoverWidget::MediaPlayPause
+                            | HoverWidget::MediaNext
+                            | HoverWidget::MediaExpand
+                    );
+                    let pill_rr = D2D1_ROUNDED_RECT {
+                        rect: m.container,
+                        radiusX: 7.0,
+                        radiusY: 7.0,
+                    };
 
-                let tile_alpha = if item.is_focused {
-                    0.95
-                } else {
-                    hover_t * 0.85
-                };
-                if tile_alpha > 0.02 {
-                    if let Ok(pill_brush) = self.rt.CreateSolidColorBrush(
-                        &D2D1_COLOR_F {
-                            r: hover_col.r,
-                            g: hover_col.g,
-                            b: hover_col.b,
-                            a: hover_col.a * tile_alpha,
-                        },
-                        None,
-                    ) {
-                        let tile = D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F {
-                                left: slot.rect.left + 1.0,
-                                top: slot.rect.top + 1.0,
-                                right: slot.rect.right - 1.0,
-                                bottom: slot.rect.bottom - 1.0,
+                    if let Some(ref cover_bmp) = media_cover_bmp {
+                        draw_rounded_bitmap_cover(
+                            rt_base,
+                            &d2d.factory,
+                            cover_bmp,
+                            m.container,
+                            7.0,
+                        );
+                        let scrim_alpha = if any_media_hover || is_card_open {
+                            0.62
+                        } else {
+                            0.50
+                        };
+                        if let Ok(scrim) = self.rt.CreateSolidColorBrush(
+                            &D2D1_COLOR_F {
+                                r: bg_col.r * 0.55,
+                                g: bg_col.g * 0.55,
+                                b: bg_col.b * 0.55,
+                                a: scrim_alpha,
                             },
-                            radiusX: 7.0,
-                            radiusY: 7.0,
-                        };
-                        self.rt.FillRoundedRectangle(&tile, &pill_brush);
+                            None,
+                        ) {
+                            self.rt.FillRoundedRectangle(&pill_rr, &scrim);
+                        }
+                    } else if let Some(ref sb) = surf_brush {
+                        self.rt.FillRoundedRectangle(&pill_rr, sb);
                     }
-                }
 
-                let max_slot_icon = (slot.rect.right - slot.rect.left - 4.0).min(h - 10.0);
-                let sz = base_icon_sz.min(max_slot_icon);
-                let scale = 1.0 + (config.appearance.hover_scale - 1.0).max(0.0) * hover_t;
-                let draw_sz = (sz * scale).min(h - 8.0);
-                let icon_rect = D2D_RECT_F {
-                    left: cx - draw_sz * 0.5,
-                    top: cy - draw_sz * 0.5,
-                    right: cx + draw_sz * 0.5,
-                    bottom: cy + draw_sz * 0.5,
-                };
-                if let Some(Some(bitmap)) = resolved_icons.get(idx) {
-                    self.rt.DrawBitmap(
-                        bitmap,
-                        Some(&icon_rect),
-                        1.0,
-                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                        None,
-                    );
-                }
+                    if let Some(bb) = if is_card_open {
+                        accent_brush.as_ref()
+                    } else {
+                        border_solid_brush.as_ref()
+                    } {
+                        self.rt.DrawRoundedRectangle(&pill_rr, bb, 1.0, None);
+                    }
 
-                if item.is_running() {
-                    let dot_y = h - 4.5;
-                    let pill_w = if item.is_focused {
-                        14.0
-                    } else if item.windows.len() > 1 {
-                        9.0
-                    } else {
-                        5.0
+                    let hovered_r = match hover_widget {
+                        HoverWidget::MediaPrev => Some(m.prev),
+                        HoverWidget::MediaPlayPause => Some(m.play_pause),
+                        HoverWidget::MediaNext => Some(m.next),
+                        HoverWidget::MediaExpand => Some(m.expand),
+                        _ => None,
                     };
-                    let pill_h = 2.5;
-                    let a = if item.is_focused {
-                        accent_col.a
-                    } else {
-                        accent_col.a * 0.65
-                    };
-                    if let Ok(dot_brush) = self.rt.CreateSolidColorBrush(
-                        &D2D1_COLOR_F {
-                            r: accent_col.r,
-                            g: accent_col.g,
-                            b: accent_col.b,
-                            a,
-                        },
-                        None,
-                    ) {
-                        let dot = D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F {
-                                left: cx - pill_w * 0.5,
-                                top: dot_y - pill_h * 0.5,
-                                right: cx + pill_w * 0.5,
-                                bottom: dot_y + pill_h * 0.5,
+                    if let Some(hr) = hovered_r {
+                        if let Ok(hl) = self.rt.CreateSolidColorBrush(
+                            &D2D1_COLOR_F {
+                                r: 1.0,
+                                g: 1.0,
+                                b: 1.0,
+                                a: 0.16,
                             },
-                            radiusX: 1.25,
-                            radiusY: 1.25,
-                        };
-                        self.rt.FillRoundedRectangle(&dot, &dot_brush);
-                    }
-                }
-            }
-
-            // Right: Simplified Ghost Status Cluster (Usage, Tray ^, Clock -> Control & Notifications)
-            if let Some(ur) = layout.usage_rect {
-                let is_on = active_panel == ActivePanel::Usage;
-                if hover_widget == HoverWidget::Usage || is_on {
-                    if let Some(sb) = hover_brush.as_ref().or(surf_brush.as_ref()) {
-                        let bg = D2D1_ROUNDED_RECT {
-                            rect: ur,
-                            radiusX: 7.0,
-                            radiusY: 7.0,
-                        };
-                        self.rt.FillRoundedRectangle(&bg, sb);
-                    }
-                }
-                if let (Some(ref tb), Some(ref ab)) = (&text_brush, &accent_brush) {
-                    let cx = (ur.left + ur.right) * 0.5;
-                    let cy = (ur.top + ur.bottom) * 0.5;
-                    draw_usage_icon(rt_base, cx, cy, if is_on { ab } else { tb }, ab);
-                }
-            }
-
-            if let Some(tr) = layout.tray_rect {
-                let is_on = active_panel == ActivePanel::Tray;
-                if hover_widget == HoverWidget::Tray || is_on {
-                    if let Some(sb) = hover_brush.as_ref().or(surf_brush.as_ref()) {
-                        let bg = D2D1_ROUNDED_RECT {
-                            rect: tr,
-                            radiusX: 7.0,
-                            radiusY: 7.0,
-                        };
-                        self.rt.FillRoundedRectangle(&bg, sb);
-                    }
-                }
-                if let Some(ref tb) = text_brush {
-                    let cx = (tr.left + tr.right) * 0.5;
-                    let cy = (tr.top + tr.bottom) * 0.5;
-                    let b = if is_on {
-                        accent_brush.as_ref().unwrap_or(tb)
-                    } else {
-                        tb
-                    };
-                    draw_chevron_up_icon(rt_base, cx, cy, &d2d.round_stroke, b, is_on);
-                }
-            }
-
-            // Right: Clock -> Unified Control & Notification Center (+ subtle unread dot)
-            if let Some(clock_rect) = layout.clock_rect {
-                let is_on = active_panel == ActivePanel::UnifiedCenter;
-                if hover_widget == HoverWidget::Clock || is_on {
-                    if let Some(sb) = hover_brush.as_ref().or(surf_brush.as_ref()) {
-                        let bg = D2D1_ROUNDED_RECT {
-                            rect: clock_rect,
-                            radiusX: 7.0,
-                            radiusY: 7.0,
-                        };
-                        self.rt.FillRoundedRectangle(&bg, sb);
-                    }
-                }
-                let time_str = Local::now().format("%I:%M %p").to_string();
-                let time_str = time_str.trim_start_matches('0').to_string();
-                let wide: Vec<u16> = time_str.encode_utf16().collect();
-                if let Some(ref tb) = text_brush {
-                    let b = if is_on {
-                        accent_brush.as_ref().unwrap_or(tb)
-                    } else {
-                        tb
-                    };
-                    self.rt.DrawText(
-                        &wide,
-                        &d2d.clock_format,
-                        &clock_rect,
-                        b,
-                        D2D1_DRAW_TEXT_OPTIONS_NONE,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
-                }
-                if unread_notifs > 0 {
-                    if let Some(ref ab) = accent_brush {
-                        self.rt.FillEllipse(
-                            &D2D1_ELLIPSE {
-                                point: D2D_POINT_2F {
-                                    x: clock_rect.right - 3.5,
-                                    y: clock_rect.top + 5.5,
+                            None,
+                        ) {
+                            let rr = D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F {
+                                    left: hr.left,
+                                    top: hr.top + 3.0,
+                                    right: hr.right,
+                                    bottom: hr.bottom - 3.0,
                                 },
-                                radiusX: 2.3,
-                                radiusY: 2.3,
+                                radiusX: 5.0,
+                                radiusY: 5.0,
+                            };
+                            self.rt.FillRoundedRectangle(&rr, &hl);
+                        }
+                    }
+
+                    let white_b = self
+                        .rt
+                        .CreateSolidColorBrush(
+                            &D2D1_COLOR_F {
+                                r: 0.96,
+                                g: 0.97,
+                                b: 1.0,
+                                a: 0.96,
                             },
-                            ab,
+                            None,
+                        )
+                        .ok();
+                    let icon_b = if media_cover_bmp.is_some() {
+                        white_b.as_ref().or(text_brush.as_ref())
+                    } else {
+                        text_brush.as_ref()
+                    };
+
+                    if let Some(tb) = icon_b {
+                        draw_prev_icon(
+                            rt_base,
+                            &d2d.factory,
+                            (m.prev.left + m.prev.right) * 0.5,
+                            (m.prev.top + m.prev.bottom) * 0.5,
+                            tb,
+                        );
+                        let p_cx = (m.play_pause.left + m.play_pause.right) * 0.5;
+                        let p_cy = (m.play_pause.top + m.play_pause.bottom) * 0.5;
+                        if media.is_playing {
+                            draw_pause_icon(rt_base, p_cx, p_cy, tb);
+                        } else {
+                            draw_play_icon(rt_base, &d2d.factory, p_cx, p_cy, tb);
+                        }
+                        draw_next_icon(
+                            rt_base,
+                            &d2d.factory,
+                            (m.next.left + m.next.right) * 0.5,
+                            (m.next.top + m.next.bottom) * 0.5,
+                            tb,
+                        );
+                        let ex_cx = (m.expand.left + m.expand.right) * 0.5;
+                        let ex_cy = (m.expand.top + m.expand.bottom) * 0.5;
+                        let eb = if is_card_open {
+                            accent_brush.as_ref().unwrap_or(tb)
+                        } else {
+                            tb
+                        };
+                        let dy_tip = if is_card_open { 2.0 } else { -2.0 };
+                        let dy_edge = -dy_tip;
+                        self.rt.DrawLine(
+                            D2D_POINT_2F {
+                                x: ex_cx - 3.0,
+                                y: ex_cy + dy_edge,
+                            },
+                            D2D_POINT_2F {
+                                x: ex_cx,
+                                y: ex_cy + dy_tip,
+                            },
+                            eb,
+                            1.5,
+                            &d2d.round_stroke,
+                        );
+                        self.rt.DrawLine(
+                            D2D_POINT_2F {
+                                x: ex_cx,
+                                y: ex_cy + dy_tip,
+                            },
+                            D2D_POINT_2F {
+                                x: ex_cx + 3.0,
+                                y: ex_cy + dy_edge,
+                            },
+                            eb,
+                            1.5,
+                            &d2d.round_stroke,
                         );
                     }
                 }
-            }
+
+                let base_icon_sz = config.layout.icon_size.clamp(18.0, h - 10.0);
+                for (idx, slot) in layout.slots.iter().enumerate() {
+                    let item = &items[idx];
+                    let hover_t = hover_amounts
+                        .get(idx)
+                        .copied()
+                        .unwrap_or(0.0)
+                        .clamp(0.0, 1.0);
+                    let cx = (slot.rect.left + slot.rect.right) * 0.5;
+                    let cy = (slot.rect.top + slot.rect.bottom) * 0.5 - 1.5;
+
+                    let tile_alpha = if item.is_focused {
+                        0.95
+                    } else {
+                        hover_t * 0.85
+                    };
+                    if tile_alpha > 0.02 {
+                        if let Ok(pill_brush) = self.rt.CreateSolidColorBrush(
+                            &D2D1_COLOR_F {
+                                r: hover_col.r,
+                                g: hover_col.g,
+                                b: hover_col.b,
+                                a: hover_col.a * tile_alpha,
+                            },
+                            None,
+                        ) {
+                            let tile = D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F {
+                                    left: slot.rect.left + 1.0,
+                                    top: slot.rect.top + 1.0,
+                                    right: slot.rect.right - 1.0,
+                                    bottom: slot.rect.bottom - 1.0,
+                                },
+                                radiusX: 7.0,
+                                radiusY: 7.0,
+                            };
+                            self.rt.FillRoundedRectangle(&tile, &pill_brush);
+                        }
+                    }
+
+                    let max_slot_icon = (slot.rect.right - slot.rect.left - 4.0).min(h - 10.0);
+                    let sz = base_icon_sz.min(max_slot_icon);
+                    let scale = 1.0 + (config.appearance.hover_scale - 1.0).max(0.0) * hover_t;
+                    let draw_sz = (sz * scale).min(h - 8.0);
+                    let icon_rect = D2D_RECT_F {
+                        left: cx - draw_sz * 0.5,
+                        top: cy - draw_sz * 0.5,
+                        right: cx + draw_sz * 0.5,
+                        bottom: cy + draw_sz * 0.5,
+                    };
+                    if let Some(Some(bitmap)) = resolved_icons.get(idx) {
+                        self.rt.DrawBitmap(
+                            bitmap,
+                            Some(&icon_rect),
+                            1.0,
+                            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                            None,
+                        );
+                    }
+
+                    if item.is_running() {
+                        let dot_y = h - 4.5;
+                        let pill_w = if item.is_focused {
+                            14.0
+                        } else if item.windows.len() > 1 {
+                            9.0
+                        } else {
+                            5.0
+                        };
+                        let pill_h = 2.5;
+                        let a = if item.is_focused {
+                            accent_col.a
+                        } else {
+                            accent_col.a * 0.65
+                        };
+                        if let Ok(dot_brush) = self.rt.CreateSolidColorBrush(
+                            &D2D1_COLOR_F {
+                                r: accent_col.r,
+                                g: accent_col.g,
+                                b: accent_col.b,
+                                a,
+                            },
+                            None,
+                        ) {
+                            let dot = D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F {
+                                    left: cx - pill_w * 0.5,
+                                    top: dot_y - pill_h * 0.5,
+                                    right: cx + pill_w * 0.5,
+                                    bottom: dot_y + pill_h * 0.5,
+                                },
+                                radiusX: 1.25,
+                                radiusY: 1.25,
+                            };
+                            self.rt.FillRoundedRectangle(&dot, &dot_brush);
+                        }
+                    }
+                }
+
+                if let Some(ur) = layout.usage_rect {
+                    let is_on = active_panel == ActivePanel::Usage;
+                    if hover_widget == HoverWidget::Usage || is_on {
+                        if let Some(sb) = hover_brush.as_ref().or(surf_brush.as_ref()) {
+                            let bg = D2D1_ROUNDED_RECT {
+                                rect: ur,
+                                radiusX: 7.0,
+                                radiusY: 7.0,
+                            };
+                            self.rt.FillRoundedRectangle(&bg, sb);
+                        }
+                    }
+                    if let (Some(ref tb), Some(ref ab)) = (&text_brush, &accent_brush) {
+                        let cx = (ur.left + ur.right) * 0.5;
+                        let cy = (ur.top + ur.bottom) * 0.5;
+                        draw_usage_icon(rt_base, cx, cy, if is_on { ab } else { tb }, ab);
+                    }
+                }
+
+                if let Some(tr) = layout.tray_rect {
+                    let is_on = active_panel == ActivePanel::Tray;
+                    if hover_widget == HoverWidget::Tray || is_on {
+                        if let Some(sb) = hover_brush.as_ref().or(surf_brush.as_ref()) {
+                            let bg = D2D1_ROUNDED_RECT {
+                                rect: tr,
+                                radiusX: 7.0,
+                                radiusY: 7.0,
+                            };
+                            self.rt.FillRoundedRectangle(&bg, sb);
+                        }
+                    }
+                    if let Some(ref tb) = text_brush {
+                        let cx = (tr.left + tr.right) * 0.5;
+                        let cy = (tr.top + tr.bottom) * 0.5;
+                        let b = if is_on {
+                            accent_brush.as_ref().unwrap_or(tb)
+                        } else {
+                            tb
+                        };
+                        draw_chevron_up_icon(rt_base, cx, cy, &d2d.round_stroke, b, is_on);
+                    }
+                }
+
+                if let Some(clock_rect) = layout.clock_rect {
+                    let is_on = active_panel == ActivePanel::UnifiedCenter;
+                    if hover_widget == HoverWidget::Clock || is_on {
+                        if let Some(sb) = hover_brush.as_ref().or(surf_brush.as_ref()) {
+                            let bg = D2D1_ROUNDED_RECT {
+                                rect: clock_rect,
+                                radiusX: 7.0,
+                                radiusY: 7.0,
+                            };
+                            self.rt.FillRoundedRectangle(&bg, sb);
+                        }
+                    }
+                    let time_str = Local::now().format("%I:%M %p").to_string();
+                    let time_str = time_str.trim_start_matches('0').to_string();
+                    let wide: Vec<u16> = time_str.encode_utf16().collect();
+                    if let Some(ref tb) = text_brush {
+                        let b = if is_on {
+                            accent_brush.as_ref().unwrap_or(tb)
+                        } else {
+                            tb
+                        };
+                        self.rt.DrawText(
+                            &wide,
+                            &d2d.clock_format,
+                            &clock_rect,
+                            b,
+                            D2D1_DRAW_TEXT_OPTIONS_NONE,
+                            DWRITE_MEASURING_MODE_NATURAL,
+                        );
+                    }
+                    if unread_notifs > 0 {
+                        if let Some(ref ab) = accent_brush {
+                            self.rt.FillEllipse(
+                                &D2D1_ELLIPSE {
+                                    point: D2D_POINT_2F {
+                                        x: clock_rect.right - 3.5,
+                                        y: clock_rect.top + 5.5,
+                                    },
+                                    radiusX: 2.3,
+                                    radiusY: 2.3,
+                                },
+                                ab,
+                            );
+                        }
+                    }
+                }
 
                 if pushed_layer {
                     self.rt.PopLayer();
@@ -1227,7 +1255,6 @@ impl DockSurface {
 
             self.rt.SetTransform(&Matrix3x2::identity());
 
-            // Draw crisp antialiased border on top of the morphing rounded capsule
             if t > 0.12 && config.appearance.border_width > 0.0 && border_col.a > 0.0 {
                 let ba = border_col.a * ((t - 0.12) / 0.55).clamp(0.0, 1.0);
                 if let Ok(border_brush) = self.rt.CreateSolidColorBrush(
@@ -1268,9 +1295,6 @@ impl DockSurface {
     }
 }
 
-/// Multi-column Claude-card style Usage Popover:
-/// Columns side-by-side (Antigravity left, Claude right, Codex if active).
-/// Top bar = Current session (5h), Bottom bar = Weekly limit (7d).
 pub struct UsagePopoverSurface {
     rt: ID2D1HwndRenderTarget,
 }
@@ -1302,6 +1326,7 @@ impl UsagePopoverSurface {
         (cols * 190.0, 146.0)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
         d2d: &D2DContext,
@@ -1346,8 +1371,14 @@ impl UsagePopoverSurface {
             let text_b = self.rt.CreateSolidColorBrush(&to_d2d(text_col), None).ok();
             let muted_b = self.rt.CreateSolidColorBrush(&to_d2d(muted_col), None).ok();
             let surf_b = self.rt.CreateSolidColorBrush(&to_d2d(surf_col), None).ok();
-            let accent_b = self.rt.CreateSolidColorBrush(&to_d2d(accent_col), None).ok();
-            let border_b = self.rt.CreateSolidColorBrush(&to_d2d(border_col), None).ok();
+            let accent_b = self
+                .rt
+                .CreateSolidColorBrush(&to_d2d(accent_col), None)
+                .ok();
+            let border_b = self
+                .rt
+                .CreateSolidColorBrush(&to_d2d(border_col), None)
+                .ok();
 
             let col_w = 190.0f32;
             let pad = 14.0f32;
@@ -1355,12 +1386,14 @@ impl UsagePopoverSurface {
             for (col_idx, item) in usage.iter().enumerate() {
                 let col_x = col_idx as f32 * col_w;
 
-                // Vertical divider between columns
                 if col_idx > 0 {
                     if let Some(ref bb) = border_b {
                         self.rt.DrawLine(
                             D2D_POINT_2F { x: col_x, y: 12.0 },
-                            D2D_POINT_2F { x: col_x, y: h_dip - 12.0 },
+                            D2D_POINT_2F {
+                                x: col_x,
+                                y: h_dip - 12.0,
+                            },
                             bb,
                             1.0,
                             None,
@@ -1372,7 +1405,6 @@ impl UsagePopoverSurface {
                 let inner_r = col_x + col_w - pad;
                 let bar_w = inner_r - inner_l;
 
-                // Column Header: Antigravity / Claude / Codex
                 if let Some(ref tb) = text_b {
                     let hw: Vec<u16> = item.label.encode_utf16().collect();
                     let hr = D2D_RECT_F {
@@ -1391,7 +1423,6 @@ impl UsagePopoverSurface {
                     );
                 }
 
-                // Draw two stacked Claude-style meter rows: Top = 5h session, Bottom = 7d weekly
                 let rows = [
                     ("Current session", item.pct_5h, &item.reset_5h, 36.0f32),
                     ("Weekly limit", item.pct_7d, &item.reset_7d, 88.0f32),
@@ -1433,7 +1464,6 @@ impl UsagePopoverSurface {
                         );
                     }
 
-                    // Progress track + fill bar
                     let bar_y = y + 19.0;
                     let bar_h = 6.0;
                     if let Some(ref sb) = surf_b {
@@ -1468,7 +1498,6 @@ impl UsagePopoverSurface {
                         }
                     }
 
-                    // Reset subtitle
                     if let Some(ref mb) = muted_b {
                         let rw: Vec<u16> = reset_txt.encode_utf16().collect();
                         let sub_r = D2D_RECT_F {
@@ -1494,7 +1523,6 @@ impl UsagePopoverSurface {
     }
 }
 
-/// Riceland's own native matte System Tray Popover (4-column grid of real running tray icons!).
 pub struct TrayPopoverSurface {
     rt: ID2D1HwndRenderTarget,
     bitmaps: HashMap<String, ID2D1Bitmap>,
@@ -1534,7 +1562,7 @@ impl TrayPopoverSurface {
     pub fn compute_size_dip(count: usize) -> (f32, f32) {
         let c = count.max(1);
         let cols = c.min(Self::COLS);
-        let rows = (c + Self::COLS - 1) / Self::COLS;
+        let rows = c.div_ceil(Self::COLS);
         let w = (Self::PAD * 2.0
             + cols as f32 * Self::CELL_SIZE
             + cols.saturating_sub(1) as f32 * Self::CELL_GAP)
@@ -1589,6 +1617,7 @@ impl TrayPopoverSurface {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
         d2d: &D2DContext,
@@ -1649,7 +1678,10 @@ impl TrayPopoverSurface {
 
             let surf_b = self.rt.CreateSolidColorBrush(&to_d2d(surf_col), None).ok();
             let hover_b = self.rt.CreateSolidColorBrush(&to_d2d(hover_col), None).ok();
-            let border_b = self.rt.CreateSolidColorBrush(&to_d2d(border_col), None).ok();
+            let border_b = self
+                .rt
+                .CreateSolidColorBrush(&to_d2d(border_col), None)
+                .ok();
             let text_b = self.rt.CreateSolidColorBrush(&to_d2d(text_col), None).ok();
             let muted_b = self.rt.CreateSolidColorBrush(&to_d2d(muted_col), None).ok();
 
@@ -1689,12 +1721,17 @@ impl TrayPopoverSurface {
                 }
             }
 
-            // Footer divider + hovered app label
             let footer_y = h_dip - Self::FOOTER_H;
             if let Some(ref bb) = border_b {
                 self.rt.DrawLine(
-                    D2D_POINT_2F { x: 10.0, y: footer_y },
-                    D2D_POINT_2F { x: w_dip - 10.0, y: footer_y },
+                    D2D_POINT_2F {
+                        x: 10.0,
+                        y: footer_y,
+                    },
+                    D2D_POINT_2F {
+                        x: w_dip - 10.0,
+                        y: footer_y,
+                    },
                     bb,
                     1.0,
                     None,
@@ -1775,8 +1812,14 @@ pub(crate) unsafe fn draw_prev_icon(
         rt,
         factory,
         D2D_POINT_2F { x: cx - 2.6, y: cy },
-        D2D_POINT_2F { x: cx + 4.5, y: cy - 4.5 },
-        D2D_POINT_2F { x: cx + 4.5, y: cy + 4.5 },
+        D2D_POINT_2F {
+            x: cx + 4.5,
+            y: cy - 4.5,
+        },
+        D2D_POINT_2F {
+            x: cx + 4.5,
+            y: cy + 4.5,
+        },
         brush,
     );
 }
@@ -1791,9 +1834,15 @@ pub(crate) unsafe fn draw_play_icon(
     draw_triangle(
         rt,
         factory,
-        D2D_POINT_2F { x: cx - 3.6, y: cy - 5.2 },
+        D2D_POINT_2F {
+            x: cx - 3.6,
+            y: cy - 5.2,
+        },
         D2D_POINT_2F { x: cx + 5.2, y: cy },
-        D2D_POINT_2F { x: cx - 3.6, y: cy + 5.2 },
+        D2D_POINT_2F {
+            x: cx - 3.6,
+            y: cy + 5.2,
+        },
         brush,
     );
 }
@@ -1838,9 +1887,15 @@ pub(crate) unsafe fn draw_next_icon(
     draw_triangle(
         rt,
         factory,
-        D2D_POINT_2F { x: cx - 4.5, y: cy - 4.5 },
+        D2D_POINT_2F {
+            x: cx - 4.5,
+            y: cy - 4.5,
+        },
         D2D_POINT_2F { x: cx + 2.6, y: cy },
-        D2D_POINT_2F { x: cx - 4.5, y: cy + 4.5 },
+        D2D_POINT_2F {
+            x: cx - 4.5,
+            y: cy + 4.5,
+        },
         brush,
     );
     let bar = D2D1_ROUNDED_RECT {
@@ -1869,19 +1924,23 @@ unsafe fn draw_chevron_up_icon(
     } else {
         (2.0, -2.2)
     };
-    let left = D2D_POINT_2F { x: cx - 4.2, y: cy + dy_edge };
-    let tip = D2D_POINT_2F { x: cx, y: cy + dy_tip };
-    let right = D2D_POINT_2F { x: cx + 4.2, y: cy + dy_edge };
+    let left = D2D_POINT_2F {
+        x: cx - 4.2,
+        y: cy + dy_edge,
+    };
+    let tip = D2D_POINT_2F {
+        x: cx,
+        y: cy + dy_tip,
+    };
+    let right = D2D_POINT_2F {
+        x: cx + 4.2,
+        y: cy + dy_edge,
+    };
     rt.DrawLine(left, tip, brush, 1.7, stroke);
     rt.DrawLine(tip, right, brush, 1.7, stroke);
 }
 
-unsafe fn draw_start_icon(
-    rt: &ID2D1RenderTarget,
-    cx: f32,
-    cy: f32,
-    brush: &ID2D1SolidColorBrush,
-) {
+unsafe fn draw_start_icon(rt: &ID2D1RenderTarget, cx: f32, cy: f32, brush: &ID2D1SolidColorBrush) {
     let sz = 4.6;
     let gap = 1.8;
     let coords = [
@@ -2111,31 +2170,51 @@ pub(crate) unsafe fn draw_music_icon(
     stroke: &ID2D1StrokeStyle,
     brush: &ID2D1SolidColorBrush,
 ) {
-    // Clean beamed eighth-note vector icon
     rt.DrawLine(
-        D2D_POINT_2F { x: cx - 2.2, y: cy + 3.2 },
-        D2D_POINT_2F { x: cx - 2.2, y: cy - 4.2 },
+        D2D_POINT_2F {
+            x: cx - 2.2,
+            y: cy + 3.2,
+        },
+        D2D_POINT_2F {
+            x: cx - 2.2,
+            y: cy - 4.2,
+        },
         brush,
         1.6,
         stroke,
     );
     rt.DrawLine(
-        D2D_POINT_2F { x: cx + 4.4, y: cy + 2.0 },
-        D2D_POINT_2F { x: cx + 4.4, y: cy - 5.4 },
+        D2D_POINT_2F {
+            x: cx + 4.4,
+            y: cy + 2.0,
+        },
+        D2D_POINT_2F {
+            x: cx + 4.4,
+            y: cy - 5.4,
+        },
         brush,
         1.6,
         stroke,
     );
     rt.DrawLine(
-        D2D_POINT_2F { x: cx - 2.2, y: cy - 4.2 },
-        D2D_POINT_2F { x: cx + 4.4, y: cy - 5.4 },
+        D2D_POINT_2F {
+            x: cx - 2.2,
+            y: cy - 4.2,
+        },
+        D2D_POINT_2F {
+            x: cx + 4.4,
+            y: cy - 5.4,
+        },
         brush,
         2.0,
         stroke,
     );
     rt.FillEllipse(
         &D2D1_ELLIPSE {
-            point: D2D_POINT_2F { x: cx - 4.0, y: cy + 3.6 },
+            point: D2D_POINT_2F {
+                x: cx - 4.0,
+                y: cy + 3.6,
+            },
             radiusX: 2.4,
             radiusY: 1.9,
         },
@@ -2143,7 +2222,10 @@ pub(crate) unsafe fn draw_music_icon(
     );
     rt.FillEllipse(
         &D2D1_ELLIPSE {
-            point: D2D_POINT_2F { x: cx + 2.6, y: cy + 2.4 },
+            point: D2D_POINT_2F {
+                x: cx + 2.6,
+                y: cy + 2.4,
+            },
             radiusX: 2.4,
             radiusY: 1.9,
         },

@@ -38,7 +38,7 @@ pub struct PinnedApp {
     pub icon_path: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MultiMonitorConfig {
     #[serde(default)]
     pub show_on_all_displays: Option<bool>,
@@ -48,35 +48,20 @@ pub struct MultiMonitorConfig {
     pub disabled_monitors: Vec<String>,
 }
 
-impl Default for MultiMonitorConfig {
-    fn default() -> Self {
-        Self {
-            show_on_all_displays: None,
-            window_filter_mode: None,
-            disabled_monitors: Vec::new(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LayoutConfig {
     #[serde(default)]
     pub alignment: Option<Alignment>,
     #[serde(default = "default_true")]
     pub floating: bool,
-    /// Expand Windows work area so maximized apps fill 100% of the screen
     #[serde(default = "default_true")]
     pub fullscreen_work_area: bool,
-    /// Collapse to a slim bottom bar and expand when cursor approaches bottom edge
     #[serde(default = "default_true")]
     pub hover_expand: bool,
-    /// Cursor distance in DIPs from bottom edge to trigger bar expansion
     #[serde(default = "default_hover_threshold")]
     pub hover_threshold: i32,
-    /// Width in DIPs of the collapsed bottom indicator bar
     #[serde(default = "default_collapsed_width")]
     pub collapsed_width: i32,
-    /// Height in DIPs of the collapsed bottom indicator bar
     #[serde(default = "default_collapsed_height")]
     pub collapsed_height: i32,
     #[serde(default = "default_margin_bottom")]
@@ -398,10 +383,7 @@ impl EffectiveSettings {
             }
         } else {
             Self {
-                show_on_all_displays: config
-                    .multi_monitor
-                    .show_on_all_displays
-                    .unwrap_or(true),
+                show_on_all_displays: config.multi_monitor.show_on_all_displays.unwrap_or(true),
                 window_filter_mode: config
                     .multi_monitor
                     .window_filter_mode
@@ -595,7 +577,13 @@ fn default_pinned_apps() -> Vec<PinnedApp> {
 
 pub fn expand_env_vars(input: &str) -> String {
     let mut out = input.to_string();
-    for var in ["LOCALAPPDATA", "APPDATA", "USERPROFILE", "ProgramFiles", "WINDIR"] {
+    for var in [
+        "LOCALAPPDATA",
+        "APPDATA",
+        "USERPROFILE",
+        "ProgramFiles",
+        "WINDIR",
+    ] {
         let token = format!("%{var}%");
         if out.contains(&token) {
             if let Ok(val) = std::env::var(var) {

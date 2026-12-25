@@ -9,13 +9,9 @@ use crate::config::{Alignment, WindowFilterMode};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowsTaskbarSettings {
-    /// HKCU\...\Explorer\Advanced\MMTaskbarEnabled (1 = show on all displays, 0 = primary only)
     pub mm_taskbar_enabled: bool,
-    /// HKCU\...\Explorer\Advanced\MMTaskbarMode (0 = all, 1 = primary all + secondary local, 2 = per display)
     pub mm_taskbar_mode: WindowFilterMode,
-    /// HKCU\...\Explorer\Advanced\TaskbarAl (0 = left, 1 = center)
     pub alignment: Alignment,
-    /// HKCU\...\Explorer\StuckRects3\Settings byte 8 bit 0x01
     pub auto_hide: bool,
 }
 

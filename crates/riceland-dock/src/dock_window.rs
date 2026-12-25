@@ -207,12 +207,10 @@ pub(crate) struct DockInstance {
     hover_widget: HoverWidget,
     hover_amounts: Vec<f32>,
     tracking_mouse: bool,
-    // Visible pill/dock screen coordinates (used by popovers, tooltips, visualizer)
     last_x_px: i32,
     last_y_px: i32,
     last_w_px: i32,
     last_h_px: i32,
-    // Fixed layered HWND bounding canvas (NEVER resized during morph animation!)
     canvas_x_px: i32,
     canvas_y_px: i32,
     canvas_w_px: i32,
@@ -266,7 +264,12 @@ pub fn post_to_controller(msg: u32) {
     let raw = CONTROLLER_HWND_GLOBAL.load(Ordering::Relaxed);
     if raw != 0 {
         unsafe {
-            let _ = PostMessageW(HWND(raw as *mut core::ffi::c_void), msg, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(
+                HWND(raw as *mut core::ffi::c_void),
+                msg,
+                WPARAM(0),
+                LPARAM(0),
+            );
         }
     }
 }
@@ -288,7 +291,6 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
         config.enabled && config.layout.show_visualizer,
     ));
 
-    // Index Start Menu (Win32 + UWP AppsFolder) & radio states on background threads!
     let start_apps_bg = start_apps.clone();
     std::thread::spawn(move || {
         unsafe {
@@ -312,7 +314,11 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
         let arrow = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
 
         for (name, proc) in [
-            (w!("RicelandControllerClass"), controller_wndproc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT),
+            (
+                w!("RicelandControllerClass"),
+                controller_wndproc
+                    as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
+            ),
             (w!("RicelandDockWindowClass"), dock_wndproc),
             (w!("RicelandUsagePopoverClass"), popover_wndproc),
             (w!("RicelandTrayPopoverClass"), tray_popover_wndproc),
@@ -339,8 +345,14 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             w!("RicelandControllerClass"),
             w!("RicelandController"),
             WS_POPUP,
-            0, 0, 0, 0,
-            None, None, hinstance, None,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            hinstance,
+            None,
         )
         .map_err(|e| format!("CreateWindowExW controller failed: {e}"))?;
 
@@ -351,8 +363,14 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             w!("RicelandUsagePopoverClass"),
             w!("RicelandUsagePopover"),
             WS_POPUP,
-            0, 0, 380, 146,
-            None, None, hinstance, None,
+            0,
+            0,
+            380,
+            146,
+            None,
+            None,
+            hinstance,
+            None,
         )
         .ok()
         .map(|hwnd| UsagePopover {
@@ -369,8 +387,14 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             w!("RicelandTrayPopoverClass"),
             w!("RicelandTrayPopover"),
             WS_POPUP,
-            0, 0, 190, 140,
-            None, None, hinstance, None,
+            0,
+            0,
+            190,
+            140,
+            None,
+            None,
+            hinstance,
+            None,
         )
         .ok()
         .map(|hwnd| TrayPopover {
@@ -388,14 +412,19 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             last_h_px: 0,
         });
 
-        // Start Menu accepts keyboard focus so live typing filters apps immediately!
         let start_menu = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             w!("RicelandStartMenuClass"),
             w!("Riceland Start"),
             WS_POPUP,
-            0, 0, 440, 416,
-            None, None, hinstance, None,
+            0,
+            0,
+            440,
+            416,
+            None,
+            None,
+            hinstance,
+            None,
         )
         .ok()
         .map(|hwnd| StartMenuPopup {
@@ -418,8 +447,14 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             w!("RicelandUnifiedCenterClass"),
             w!("Riceland Control & Notifications"),
             WS_POPUP,
-            0, 0, 336, 504,
-            None, None, hinstance, None,
+            0,
+            0,
+            336,
+            504,
+            None,
+            None,
+            hinstance,
+            None,
         )
         .ok()
         .map(|hwnd| UnifiedCenterPopup {
@@ -442,8 +477,14 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             w!("RicelandMediaCardClass"),
             w!("Riceland Media"),
             WS_POPUP,
-            0, 0, 316, 178,
-            None, None, hinstance, None,
+            0,
+            0,
+            316,
+            178,
+            None,
+            None,
+            hinstance,
+            None,
         )
         .ok()
         .map(|hwnd| MediaCardPopup {
@@ -463,8 +504,14 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             w!("RicelandTooltipClass"),
             w!("Riceland Tooltip"),
             WS_POPUP,
-            0, 0, 120, 26,
-            None, None, hinstance, None,
+            0,
+            0,
+            120,
+            26,
+            None,
+            None,
+            hinstance,
+            None,
         )
         .ok()
         .map(|hwnd| HoverTooltipPopup {
@@ -482,8 +529,14 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             w!("RicelandVisualizerClass"),
             w!("Riceland Audio Waves"),
             WS_POPUP,
-            0, 0, 200, 32,
-            None, None, hinstance, None,
+            0,
+            0,
+            200,
+            32,
+            None,
+            None,
+            hinstance,
+            None,
         )
         .ok()
         .map(|hwnd| VisualizerOverlay {
@@ -599,31 +652,68 @@ unsafe extern "system" fn win_event_callback(
 
 impl AppState {
     fn current_media(&self) -> MediaState {
-        self.media_state.lock().map(|g| g.clone()).unwrap_or_default()
+        self.media_state
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
     }
 
     fn current_usage(&self) -> Vec<ToolUsage> {
-        self.usage_state.lock().map(|g| g.clone()).unwrap_or_default()
+        self.usage_state
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
     }
 
     fn current_notifs(&self) -> NotificationState {
-        self.notif_state.lock().map(|g| g.clone()).unwrap_or_default()
+        self.notif_state
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
     }
 
     fn current_radios(&self) -> RadioStatus {
-        self.radio_status.lock().map(|g| g.clone()).unwrap_or_default()
+        self.radio_status
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
     }
 
     fn active_panel_for(&self, dock_key: isize) -> ActivePanel {
-        if self.start_menu.as_ref().map(|p| p.visible && p.owner_dock_key == Some(dock_key)).unwrap_or(false) {
+        if self
+            .start_menu
+            .as_ref()
+            .map(|p| p.visible && p.owner_dock_key == Some(dock_key))
+            .unwrap_or(false)
+        {
             ActivePanel::Start
-        } else if self.media_card.as_ref().map(|p| p.visible && p.owner_dock_key == Some(dock_key)).unwrap_or(false) {
+        } else if self
+            .media_card
+            .as_ref()
+            .map(|p| p.visible && p.owner_dock_key == Some(dock_key))
+            .unwrap_or(false)
+        {
             ActivePanel::Media
-        } else if self.usage_popover.as_ref().map(|p| p.visible && p.owner_dock_key == Some(dock_key)).unwrap_or(false) {
+        } else if self
+            .usage_popover
+            .as_ref()
+            .map(|p| p.visible && p.owner_dock_key == Some(dock_key))
+            .unwrap_or(false)
+        {
             ActivePanel::Usage
-        } else if self.tray_popover.as_ref().map(|p| p.visible && p.owner_dock_key == Some(dock_key)).unwrap_or(false) {
+        } else if self
+            .tray_popover
+            .as_ref()
+            .map(|p| p.visible && p.owner_dock_key == Some(dock_key))
+            .unwrap_or(false)
+        {
             ActivePanel::Tray
-        } else if self.unified_center.as_ref().map(|p| p.visible && p.owner_dock_key == Some(dock_key)).unwrap_or(false) {
+        } else if self
+            .unified_center
+            .as_ref()
+            .map(|p| p.visible && p.owner_dock_key == Some(dock_key))
+            .unwrap_or(false)
+        {
             ActivePanel::UnifiedCenter
         } else {
             ActivePanel::None
@@ -631,10 +721,21 @@ impl AppState {
     }
 
     fn any_popover_visible(&self) -> bool {
-        self.usage_popover.as_ref().map(|p| p.visible).unwrap_or(false)
-            || self.tray_popover.as_ref().map(|p| p.visible).unwrap_or(false)
+        self.usage_popover
+            .as_ref()
+            .map(|p| p.visible)
+            .unwrap_or(false)
+            || self
+                .tray_popover
+                .as_ref()
+                .map(|p| p.visible)
+                .unwrap_or(false)
             || self.start_menu.as_ref().map(|p| p.visible).unwrap_or(false)
-            || self.unified_center.as_ref().map(|p| p.visible).unwrap_or(false)
+            || self
+                .unified_center
+                .as_ref()
+                .map(|p| p.visible)
+                .unwrap_or(false)
             || self.media_card.as_ref().map(|p| p.visible).unwrap_or(false)
     }
 
@@ -659,7 +760,9 @@ impl AppState {
             if tt.visible {
                 tt.visible = false;
                 tt.text.clear();
-                unsafe { let _ = ShowWindow(tt.hwnd, SW_HIDE); }
+                unsafe {
+                    let _ = ShowWindow(tt.hwnd, SW_HIDE);
+                }
             }
         }
     }
@@ -670,46 +773,53 @@ impl AppState {
             return;
         }
         let media = self.current_media();
-        let target: Option<(MonitorInfo, i32, i32, String)> = self.docks.get(&dock_key).and_then(|dock| {
-            if !dock.is_expanded || dock.expand_progress < 0.95 {
-                return None;
-            }
-            let scale = dock.monitor.scale;
-            if let Some(idx) = dock.hover_index {
-                let slot = dock.layout.slots.get(idx)?;
-                let item = dock.items.get(idx)?;
-                let label = if !item.name.is_empty() {
-                    item.name.clone()
-                } else {
-                    item.key.clone()
-                };
-                let cx = dock.last_x_px + (((slot.rect.left + slot.rect.right) * 0.5) * scale).round() as i32;
-                return Some((dock.monitor.clone(), cx, dock.last_y_px, label));
-            }
-            let (rect, label) = match dock.hover_widget {
-                HoverWidget::Start => (dock.layout.start_rect, "Start (Ctrl+Alt+Space)".to_string()),
-                HoverWidget::MediaPrev | HoverWidget::MediaPlayPause | HoverWidget::MediaNext | HoverWidget::MediaExpand => {
-                    let m = dock.layout.media.as_ref()?;
-                    let lbl = if media.title.is_empty() {
-                        "Now Playing".to_string()
-                    } else if media.artist.is_empty() {
-                        media.title.clone()
-                    } else {
-                        format!("{} — {}", media.title, media.artist)
-                    };
-                    (m.container, lbl)
+        let target: Option<(MonitorInfo, i32, i32, String)> =
+            self.docks.get(&dock_key).and_then(|dock| {
+                if !dock.is_expanded || dock.expand_progress < 0.95 {
+                    return None;
                 }
-                HoverWidget::Usage => (dock.layout.usage_rect?, "AI Usage Limits".to_string()),
-                HoverWidget::Tray => (dock.layout.tray_rect?, "System Tray".to_string()),
-                HoverWidget::Clock => (
-                    dock.layout.clock_rect?,
-                    "Control & Notifications (Scroll: Vol)".to_string(),
-                ),
-                HoverWidget::None => return None,
-            };
-            let cx = dock.last_x_px + (((rect.left + rect.right) * 0.5) * scale).round() as i32;
-            Some((dock.monitor.clone(), cx, dock.last_y_px, label))
-        });
+                let scale = dock.monitor.scale;
+                if let Some(idx) = dock.hover_index {
+                    let slot = dock.layout.slots.get(idx)?;
+                    let item = dock.items.get(idx)?;
+                    let label = if !item.name.is_empty() {
+                        item.name.clone()
+                    } else {
+                        item.key.clone()
+                    };
+                    let cx = dock.last_x_px
+                        + (((slot.rect.left + slot.rect.right) * 0.5) * scale).round() as i32;
+                    return Some((dock.monitor.clone(), cx, dock.last_y_px, label));
+                }
+                let (rect, label) = match dock.hover_widget {
+                    HoverWidget::Start => {
+                        (dock.layout.start_rect, "Start (Ctrl+Alt+Space)".to_string())
+                    }
+                    HoverWidget::MediaPrev
+                    | HoverWidget::MediaPlayPause
+                    | HoverWidget::MediaNext
+                    | HoverWidget::MediaExpand => {
+                        let m = dock.layout.media.as_ref()?;
+                        let lbl = if media.title.is_empty() {
+                            "Now Playing".to_string()
+                        } else if media.artist.is_empty() {
+                            media.title.clone()
+                        } else {
+                            format!("{} — {}", media.title, media.artist)
+                        };
+                        (m.container, lbl)
+                    }
+                    HoverWidget::Usage => (dock.layout.usage_rect?, "AI Usage Limits".to_string()),
+                    HoverWidget::Tray => (dock.layout.tray_rect?, "System Tray".to_string()),
+                    HoverWidget::Clock => (
+                        dock.layout.clock_rect?,
+                        "Control & Notifications (Scroll: Vol)".to_string(),
+                    ),
+                    HoverWidget::None => return None,
+                };
+                let cx = dock.last_x_px + (((rect.left + rect.right) * 0.5) * scale).round() as i32;
+                Some((dock.monitor.clone(), cx, dock.last_y_px, label))
+            });
 
         let Some((mon, anchor_x_px, dock_y_px, label)) = target else {
             self.hide_hover_tooltip();
@@ -721,7 +831,10 @@ impl AppState {
         let h_dip = TooltipSurface::H_DIP;
         let w_px = (w_dip * scale).round() as i32;
         let h_px = (h_dip * scale).round() as i32;
-        let x_px = (anchor_x_px - w_px / 2).clamp(mon.rect.left + 8, (mon.rect.right - w_px - 8).max(mon.rect.left));
+        let x_px = (anchor_x_px - w_px / 2).clamp(
+            mon.rect.left + 8,
+            (mon.rect.right - w_px - 8).max(mon.rect.left),
+        );
         let gap_px = (6.0 * scale).round() as i32;
         let y_px = (dock_y_px - h_px - gap_px).max(mon.rect.top + 8);
 
@@ -733,16 +846,34 @@ impl AppState {
             tt.text = label.clone();
             tt.last_anchor_x = anchor_x_px;
             unsafe {
-                let _ = SetWindowPos(tt.hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                let _ = SetWindowPos(
+                    tt.hwnd,
+                    HWND_TOPMOST,
+                    x_px,
+                    y_px,
+                    w_px,
+                    h_px,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
             }
             if size_changed || !tt.visible {
                 tt.last_w_px = w_px;
                 tt.last_h_px = h_px;
-                apply_window_backdrop(tt.hwnd, &self.config.appearance, w_px, h_px, true, (7.0 * scale).round() as i32, false);
+                apply_window_backdrop(
+                    tt.hwnd,
+                    &self.config.appearance,
+                    w_px,
+                    h_px,
+                    true,
+                    (7.0 * scale).round() as i32,
+                    false,
+                );
                 if let Some(surf) = tt.surface.as_mut() {
                     surf.resize(w_px.max(1) as u32, h_px.max(1) as u32, mon.dpi);
                 } else {
-                    tt.surface = TooltipSurface::new(&self.d2d, tt.hwnd, w_px as u32, h_px as u32, mon.dpi).ok();
+                    tt.surface =
+                        TooltipSurface::new(&self.d2d, tt.hwnd, w_px as u32, h_px as u32, mon.dpi)
+                            .ok();
                 }
             }
             tt.visible = true;
@@ -758,13 +889,17 @@ impl AppState {
                 mc.visible = false;
                 mc.dragging_seek = false;
                 mc.hover = MediaCardHover::None;
-                unsafe { let _ = ShowWindow(mc.hwnd, SW_HIDE); }
+                unsafe {
+                    let _ = ShowWindow(mc.hwnd, SW_HIDE);
+                }
                 mc.owner_dock_key.take()
             } else {
                 None
             }
         });
-        unsafe { let _ = KillTimer(self.controller_hwnd, TIMER_MEDIA_TICK); }
+        unsafe {
+            let _ = KillTimer(self.controller_hwnd, TIMER_MEDIA_TICK);
+        }
         if let Some(k) = prev {
             self.redraw_dock(k);
         }
@@ -797,7 +932,10 @@ impl AppState {
         let w_px = (MediaCardSurface::W_DIP * scale).round() as i32;
         let h_px = (MediaCardSurface::H_DIP * scale).round() as i32;
         let cx_px = dock_x_px + (icon_cx_dip * scale).round() as i32;
-        let x_px = (cx_px - w_px / 2).clamp(mon.rect.left + 8, (mon.rect.right - w_px - 8).max(mon.rect.left));
+        let x_px = (cx_px - w_px / 2).clamp(
+            mon.rect.left + 8,
+            (mon.rect.right - w_px - 8).max(mon.rect.left),
+        );
         let gap_px = (8.0 * scale).round() as i32;
         let y_px = (dock_y_px - h_px - gap_px).max(mon.rect.top + 8);
 
@@ -807,17 +945,40 @@ impl AppState {
             mc.scale = scale;
             mc.hover = MediaCardHover::None;
             unsafe {
-                let _ = SetWindowPos(mc.hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                let _ = SetWindowPos(
+                    mc.hwnd,
+                    HWND_TOPMOST,
+                    x_px,
+                    y_px,
+                    w_px,
+                    h_px,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
                 let _ = SetTimer(self.controller_hwnd, TIMER_MEDIA_TICK, 500, None);
             }
             if size_changed || !mc.visible {
                 mc.last_w_px = w_px;
                 mc.last_h_px = h_px;
-                apply_window_backdrop(mc.hwnd, &self.config.appearance, w_px, h_px, true, (10.0 * scale).round() as i32, false);
+                apply_window_backdrop(
+                    mc.hwnd,
+                    &self.config.appearance,
+                    w_px,
+                    h_px,
+                    true,
+                    (10.0 * scale).round() as i32,
+                    false,
+                );
                 if let Some(surf) = mc.surface.as_mut() {
                     surf.resize(w_px.max(1) as u32, h_px.max(1) as u32, mon.dpi);
                 } else {
-                    mc.surface = MediaCardSurface::new(&self.d2d, mc.hwnd, w_px as u32, h_px as u32, mon.dpi).ok();
+                    mc.surface = MediaCardSurface::new(
+                        &self.d2d,
+                        mc.hwnd,
+                        w_px as u32,
+                        h_px as u32,
+                        mon.dpi,
+                    )
+                    .ok();
                 }
             }
             mc.visible = true;
@@ -841,7 +1002,9 @@ impl AppState {
         let prev = self.usage_popover.as_mut().and_then(|pop| {
             if pop.visible {
                 pop.visible = false;
-                unsafe { let _ = ShowWindow(pop.hwnd, SW_HIDE); }
+                unsafe {
+                    let _ = ShowWindow(pop.hwnd, SW_HIDE);
+                }
                 pop.owner_dock_key.take()
             } else {
                 None
@@ -857,7 +1020,9 @@ impl AppState {
             if p.visible {
                 p.visible = false;
                 p.hover_index = None;
-                unsafe { let _ = ShowWindow(p.hwnd, SW_HIDE); }
+                unsafe {
+                    let _ = ShowWindow(p.hwnd, SW_HIDE);
+                }
                 p.owner_dock_key.take()
             } else {
                 None
@@ -877,7 +1042,9 @@ impl AppState {
                 sm.selected_index = 0;
                 sm.confirm_power = None;
                 sm.hover_power = None;
-                unsafe { let _ = ShowWindow(sm.hwnd, SW_HIDE); }
+                unsafe {
+                    let _ = ShowWindow(sm.hwnd, SW_HIDE);
+                }
                 sm.owner_dock_key.take()
             } else {
                 None
@@ -896,7 +1063,9 @@ impl AppState {
                 uc.hover_tile = None;
                 uc.scroll_offset = 0;
                 uc.month_offset = 0;
-                unsafe { let _ = ShowWindow(uc.hwnd, SW_HIDE); }
+                unsafe {
+                    let _ = ShowWindow(uc.hwnd, SW_HIDE);
+                }
                 uc.owner_dock_key.take()
             } else {
                 None
@@ -918,7 +1087,9 @@ impl AppState {
             return;
         }
 
-        let Some(dock) = self.docks.get(&dock_key) else { return };
+        let Some(dock) = self.docks.get(&dock_key) else {
+            return;
+        };
         let mon = dock.monitor.clone();
         let scale = mon.scale;
         let w_px = (StartMenuSurface::W_DIP * scale).round() as i32;
@@ -942,17 +1113,40 @@ impl AppState {
             sm.scale = scale;
 
             unsafe {
-                let _ = SetWindowPos(sm.hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
+                let _ = SetWindowPos(
+                    sm.hwnd,
+                    HWND_TOPMOST,
+                    x_px,
+                    y_px,
+                    w_px,
+                    h_px,
+                    SWP_SHOWWINDOW,
+                );
                 let _ = SetForegroundWindow(sm.hwnd);
             }
             if size_changed || !sm.visible {
                 sm.last_w_px = w_px;
                 sm.last_h_px = h_px;
-                apply_window_backdrop(sm.hwnd, &self.config.appearance, w_px, h_px, true, (10.0 * scale).round() as i32, false);
+                apply_window_backdrop(
+                    sm.hwnd,
+                    &self.config.appearance,
+                    w_px,
+                    h_px,
+                    true,
+                    (10.0 * scale).round() as i32,
+                    false,
+                );
                 if let Some(surf) = sm.surface.as_mut() {
                     surf.resize(w_px.max(1) as u32, h_px.max(1) as u32, mon.dpi);
                 } else {
-                    sm.surface = StartMenuSurface::new(&self.d2d, sm.hwnd, w_px as u32, h_px as u32, mon.dpi).ok();
+                    sm.surface = StartMenuSurface::new(
+                        &self.d2d,
+                        sm.hwnd,
+                        w_px as u32,
+                        h_px as u32,
+                        mon.dpi,
+                    )
+                    .ok();
                 }
             }
             sm.visible = true;
@@ -962,7 +1156,11 @@ impl AppState {
     }
 
     fn redraw_start_menu(&mut self) {
-        let apps = self.start_apps.lock().map(|g| g.clone()).unwrap_or_default();
+        let apps = self
+            .start_apps
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
         if let Some(sm) = self.start_menu.as_mut() {
             if !sm.visible {
                 return;
@@ -975,7 +1173,7 @@ impl AppState {
             let total_rows = if is_search {
                 filtered.len()
             } else {
-                (filtered.len() + StartMenuSurface::GRID_COLS - 1) / StartMenuSurface::GRID_COLS
+                filtered.len().div_ceil(StartMenuSurface::GRID_COLS)
             };
             let visible_rows = if is_search {
                 StartMenuSurface::LIST_MAX
@@ -1013,13 +1211,18 @@ impl AppState {
             return;
         }
 
-        let Some(dock) = self.docks.get(&dock_key) else { return };
+        let Some(dock) = self.docks.get(&dock_key) else {
+            return;
+        };
         let mon = dock.monitor.clone();
         let scale = mon.scale;
         let w_px = (UnifiedCenterSurface::W_DIP * scale).round() as i32;
         let h_px = (UnifiedCenterSurface::H_DIP * scale).round() as i32;
         let right_edge = dock.last_x_px + dock.last_w_px;
-        let x_px = (right_edge - w_px).clamp(mon.rect.left + 8, (mon.rect.right - w_px - 8).max(mon.rect.left));
+        let x_px = (right_edge - w_px).clamp(
+            mon.rect.left + 8,
+            (mon.rect.right - w_px - 8).max(mon.rect.left),
+        );
         let gap_px = (8.0 * scale).round() as i32;
         let y_px = (dock.last_y_px - h_px - gap_px).max(mon.rect.top + 8);
 
@@ -1033,16 +1236,39 @@ impl AppState {
             uc.month_offset = 0;
             uc.scale = scale;
             unsafe {
-                let _ = SetWindowPos(uc.hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                let _ = SetWindowPos(
+                    uc.hwnd,
+                    HWND_TOPMOST,
+                    x_px,
+                    y_px,
+                    w_px,
+                    h_px,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
             }
             if size_changed || !uc.visible {
                 uc.last_w_px = w_px;
                 uc.last_h_px = h_px;
-                apply_window_backdrop(uc.hwnd, &self.config.appearance, w_px, h_px, true, (10.0 * scale).round() as i32, false);
+                apply_window_backdrop(
+                    uc.hwnd,
+                    &self.config.appearance,
+                    w_px,
+                    h_px,
+                    true,
+                    (10.0 * scale).round() as i32,
+                    false,
+                );
                 if let Some(surf) = uc.surface.as_mut() {
                     surf.resize(w_px.max(1) as u32, h_px.max(1) as u32, mon.dpi);
                 } else {
-                    uc.surface = UnifiedCenterSurface::new(&self.d2d, uc.hwnd, w_px as u32, h_px as u32, mon.dpi).ok();
+                    uc.surface = UnifiedCenterSurface::new(
+                        &self.d2d,
+                        uc.hwnd,
+                        w_px as u32,
+                        h_px as u32,
+                        mon.dpi,
+                    )
+                    .ok();
                 }
             }
             uc.visible = true;
@@ -1056,7 +1282,10 @@ impl AppState {
         let notifs = self.current_notifs();
         if let Some(uc) = self.unified_center.as_mut() {
             if uc.visible {
-                let max_scroll = notifs.items.len().saturating_sub(UnifiedCenterSurface::VISIBLE_CARDS);
+                let max_scroll = notifs
+                    .items
+                    .len()
+                    .saturating_sub(UnifiedCenterSurface::VISIBLE_CARDS);
                 if uc.scroll_offset > max_scroll {
                     uc.scroll_offset = max_scroll;
                 }
@@ -1104,7 +1333,10 @@ impl AppState {
         let h_px = (h_dip * scale).round() as i32;
 
         let center_x_px = dock_x_px + (chevron_center_dip * scale).round() as i32;
-        let x_px = (center_x_px - w_px / 2).clamp(mon.rect.left + 8, (mon.rect.right - w_px - 8).max(mon.rect.left));
+        let x_px = (center_x_px - w_px / 2).clamp(
+            mon.rect.left + 8,
+            (mon.rect.right - w_px - 8).max(mon.rect.left),
+        );
         let gap_px = (8.0 * scale).round() as i32;
         let y_px = (dock_y_px - h_px - gap_px).max(mon.rect.top + 8);
 
@@ -1118,21 +1350,52 @@ impl AppState {
             pop.h_dip = h_dip;
 
             unsafe {
-                let _ = SetWindowPos(pop.hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                let _ = SetWindowPos(
+                    pop.hwnd,
+                    HWND_TOPMOST,
+                    x_px,
+                    y_px,
+                    w_px,
+                    h_px,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
             }
             if size_changed || !pop.visible {
                 pop.last_w_px = w_px;
                 pop.last_h_px = h_px;
-                apply_window_backdrop(pop.hwnd, &self.config.appearance, w_px, h_px, true, (9.0 * scale).round() as i32, false);
+                apply_window_backdrop(
+                    pop.hwnd,
+                    &self.config.appearance,
+                    w_px,
+                    h_px,
+                    true,
+                    (9.0 * scale).round() as i32,
+                    false,
+                );
                 if let Some(surf) = pop.surface.as_mut() {
                     surf.resize(w_px.max(1) as u32, h_px.max(1) as u32, mon.dpi);
                 } else {
-                    pop.surface = TrayPopoverSurface::new(&self.d2d, pop.hwnd, w_px as u32, h_px as u32, mon.dpi).ok();
+                    pop.surface = TrayPopoverSurface::new(
+                        &self.d2d,
+                        pop.hwnd,
+                        w_px as u32,
+                        h_px as u32,
+                        mon.dpi,
+                    )
+                    .ok();
                 }
             }
             pop.visible = true;
             if let Some(surf) = pop.surface.as_mut() {
-                surf.render(&self.d2d, &self.config, &pop.items, pop.hover_index, &mut self.icon_cache, w_dip, h_dip);
+                surf.render(
+                    &self.d2d,
+                    &self.config,
+                    &pop.items,
+                    pop.hover_index,
+                    &mut self.icon_cache,
+                    w_dip,
+                    h_dip,
+                );
             }
         }
         self.redraw_dock(dock_key);
@@ -1142,7 +1405,15 @@ impl AppState {
         if let Some(pop) = self.tray_popover.as_mut() {
             if pop.visible {
                 if let Some(surf) = pop.surface.as_mut() {
-                    surf.render(&self.d2d, &self.config, &pop.items, pop.hover_index, &mut self.icon_cache, pop.w_dip, pop.h_dip);
+                    surf.render(
+                        &self.d2d,
+                        &self.config,
+                        &pop.items,
+                        pop.hover_index,
+                        &mut self.icon_cache,
+                        pop.w_dip,
+                        pop.h_dip,
+                    );
                 }
             }
         }
@@ -1182,7 +1453,10 @@ impl AppState {
         let h_px = (h_dip * scale).round() as i32;
 
         let center_x_px = dock_x_px + (icon_center_dip * scale).round() as i32;
-        let x_px = (center_x_px - w_px / 2).clamp(mon.rect.left + 8, (mon.rect.right - w_px - 8).max(mon.rect.left));
+        let x_px = (center_x_px - w_px / 2).clamp(
+            mon.rect.left + 8,
+            (mon.rect.right - w_px - 8).max(mon.rect.left),
+        );
         let gap_px = (8.0 * scale).round() as i32;
         let y_px = (dock_y_px - h_px - gap_px).max(mon.rect.top + 8);
 
@@ -1190,16 +1464,39 @@ impl AppState {
             let size_changed = w_px != pop.last_w_px || h_px != pop.last_h_px;
             pop.owner_dock_key = Some(dock_key);
             unsafe {
-                let _ = SetWindowPos(pop.hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                let _ = SetWindowPos(
+                    pop.hwnd,
+                    HWND_TOPMOST,
+                    x_px,
+                    y_px,
+                    w_px,
+                    h_px,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
             }
             if size_changed || !pop.visible {
                 pop.last_w_px = w_px;
                 pop.last_h_px = h_px;
-                apply_window_backdrop(pop.hwnd, &self.config.appearance, w_px, h_px, true, (9.0 * scale).round() as i32, false);
+                apply_window_backdrop(
+                    pop.hwnd,
+                    &self.config.appearance,
+                    w_px,
+                    h_px,
+                    true,
+                    (9.0 * scale).round() as i32,
+                    false,
+                );
                 if let Some(surf) = pop.surface.as_mut() {
                     surf.resize(w_px.max(1) as u32, h_px.max(1) as u32, mon.dpi);
                 } else {
-                    pop.surface = UsagePopoverSurface::new(&self.d2d, pop.hwnd, w_px as u32, h_px as u32, mon.dpi).ok();
+                    pop.surface = UsagePopoverSurface::new(
+                        &self.d2d,
+                        pop.hwnd,
+                        w_px as u32,
+                        h_px as u32,
+                        mon.dpi,
+                    )
+                    .ok();
                 }
             }
             pop.visible = true;
@@ -1212,9 +1509,16 @@ impl AppState {
 
     #[allow(dead_code)]
     fn any_click_panel_open(&self) -> bool {
-        self.tray_popover.as_ref().map(|p| p.visible).unwrap_or(false)
+        self.tray_popover
+            .as_ref()
+            .map(|p| p.visible)
+            .unwrap_or(false)
             || self.start_menu.as_ref().map(|p| p.visible).unwrap_or(false)
-            || self.unified_center.as_ref().map(|p| p.visible).unwrap_or(false)
+            || self
+                .unified_center
+                .as_ref()
+                .map(|p| p.visible)
+                .unwrap_or(false)
             || self.media_card.as_ref().map(|p| p.visible).unwrap_or(false)
     }
 
@@ -1222,7 +1526,9 @@ impl AppState {
         if let Some(v) = self.visualizer.as_mut() {
             if v.visible {
                 v.visible = false;
-                unsafe { let _ = ShowWindow(v.hwnd, SW_HIDE); }
+                unsafe {
+                    let _ = ShowWindow(v.hwnd, SW_HIDE);
+                }
             }
         }
     }
@@ -1232,11 +1538,15 @@ impl AppState {
         self.viz_enabled.store(want, Ordering::Relaxed);
         if want && !self.viz_timer_running {
             self.viz_timer_running = true;
-            unsafe { let _ = SetTimer(self.controller_hwnd, TIMER_VIZ, 20, None); }
+            unsafe {
+                let _ = SetTimer(self.controller_hwnd, TIMER_VIZ, 20, None);
+            }
         } else if !want {
             if self.viz_timer_running {
                 self.viz_timer_running = false;
-                unsafe { let _ = KillTimer(self.controller_hwnd, TIMER_VIZ); }
+                unsafe {
+                    let _ = KillTimer(self.controller_hwnd, TIMER_VIZ);
+                }
             }
             self.hide_visualizer();
         }
@@ -1257,7 +1567,6 @@ impl AppState {
             return;
         }
 
-        // Anchor to currently expanded dock, or fall back to primary dock (gently floating above collapsed pill!)
         let target = self
             .docks
             .values()
@@ -1267,15 +1576,26 @@ impl AppState {
                     .values()
                     .find(|d| d.monitor.is_primary && !d.is_fullscreen_hidden && d.last_w_px > 20)
             })
-            .or_else(|| self.docks.values().find(|d| !d.is_fullscreen_hidden && d.last_w_px > 20))
-            .map(|d| (d.last_x_px, d.last_y_px, d.last_w_px, d.monitor.scale, d.expand_progress));
+            .or_else(|| {
+                self.docks
+                    .values()
+                    .find(|d| !d.is_fullscreen_hidden && d.last_w_px > 20)
+            })
+            .map(|d| {
+                (
+                    d.last_x_px,
+                    d.last_y_px,
+                    d.last_w_px,
+                    d.monitor.scale,
+                    d.expand_progress,
+                )
+            });
 
         let Some((dx, dy, dw, scale, exp)) = target else {
             self.hide_visualizer();
             return;
         };
 
-        // Refined, understated profile: 26 DIP max above expanded dock, 14 DIP above collapsed pill
         let h_dip = 14.0 + 12.0 * exp.clamp(0.0, 1.0);
         let h_px = (h_dip * scale).round() as i32;
         let gap_px = (1.0 * scale).round() as i32;
@@ -1344,7 +1664,9 @@ impl AppState {
     fn destroy_all_docks(&mut self) {
         self.hide_all_popovers();
         for (_, dock) in self.docks.drain() {
-            unsafe { let _ = DestroyWindow(dock.hwnd); }
+            unsafe {
+                let _ = DestroyWindow(dock.hwnd);
+            }
         }
     }
 
@@ -1352,7 +1674,9 @@ impl AppState {
         let mut saved_orders: HashMap<String, Vec<String>> = HashMap::new();
         for (_, dock) in self.docks.drain() {
             saved_orders.insert(dock.monitor.device_name.clone(), dock.stable_order);
-            unsafe { let _ = DestroyWindow(dock.hwnd); }
+            unsafe {
+                let _ = DestroyWindow(dock.hwnd);
+            }
         }
 
         let monitors = enumerate_monitors();
@@ -1421,7 +1745,11 @@ impl AppState {
                     visible_client_rect: RECT::default(),
                     visible_on_screen: false,
                     is_expanded: !self.config.layout.hover_expand,
-                    expand_progress: if self.config.layout.hover_expand { 0.0 } else { 1.0 },
+                    expand_progress: if self.config.layout.hover_expand {
+                        0.0
+                    } else {
+                        1.0
+                    },
                     is_fullscreen_hidden: false,
                     collapse_deadline: None,
                 },
@@ -1462,7 +1790,8 @@ impl AppState {
                 }
                 dock.items = items;
 
-                let max_w_dip = ((dock.monitor.width() as f32 / dock.monitor.scale) - 24.0).max(200.0);
+                let max_w_dip =
+                    ((dock.monitor.width() as f32 / dock.monitor.scale) - 24.0).max(200.0);
                 dock.layout =
                     compute_dock_layout(&self.config, &dock.items, &media, &usage, max_w_dip);
 
@@ -1480,12 +1809,16 @@ impl AppState {
     fn position_and_render_dock(&mut self, key: isize, force_show: bool, media: &MediaState) {
         let active_panel = self.active_panel_for(key);
         let unread_notifs = self.current_notifs().items.len();
-        let Some(dock) = self.docks.get_mut(&key) else { return };
+        let Some(dock) = self.docks.get_mut(&key) else {
+            return;
+        };
 
         if dock.is_fullscreen_hidden {
             if dock.visible_on_screen {
                 dock.visible_on_screen = false;
-                unsafe { let _ = ShowWindow(dock.hwnd, SW_HIDE); }
+                unsafe {
+                    let _ = ShowWindow(dock.hwnd, SW_HIDE);
+                }
             }
             return;
         }
@@ -1506,7 +1839,6 @@ impl AppState {
             0.0
         };
 
-        // Fixed bounding canvas sized to expanded dock -> ZERO HWND resize / SetWindowRgn during animation!
         let canvas_w_dip = fw.max(cw) + 2.0;
         let canvas_h_dip = fh + f_margin + 4.0;
         let canvas_w_px = (canvas_w_dip * scale).ceil() as i32;
@@ -1535,7 +1867,6 @@ impl AppState {
             bottom: cur_top_dip + cur_h_dip,
         };
 
-        // Track visible pill/dock bounds (both client-relative for WM_NCHITTEST and screen-relative for popovers/viz)
         let vis_l = (cur_left_dip * scale).round() as i32;
         let vis_t = (cur_top_dip * scale).round() as i32;
         let vis_w = (cur_w_dip * scale).round() as i32;
@@ -1674,16 +2005,16 @@ impl AppState {
                     && cursor.y <= dock.monitor.rect.bottom;
 
                 if !dock.is_expanded {
-                    let thresh_px =
-                        (self.config.layout.hover_threshold.clamp(6, 60) as f32 * scale).round()
-                            as i32;
-                    let bar_half_w =
-                        ((self.config.layout.collapsed_width.max(120) as f32 * 0.75) * scale)
-                            .round() as i32;
+                    let thresh_px = (self.config.layout.hover_threshold.clamp(6, 60) as f32 * scale)
+                        .round() as i32;
+                    let bar_half_w = ((self.config.layout.collapsed_width.max(120) as f32 * 0.75)
+                        * scale)
+                        .round() as i32;
                     let mon_cx = dock.monitor.rect.left + dock.monitor.width() / 2;
                     let near_bar_x = (cursor.x - mon_cx).abs() <= bar_half_w;
-                    let near_bottom =
-                        on_monitor && near_bar_x && cursor.y >= dock.monitor.rect.bottom - thresh_px;
+                    let near_bottom = on_monitor
+                        && near_bar_x
+                        && cursor.y >= dock.monitor.rect.bottom - thresh_px;
                     if near_bottom {
                         dock.is_expanded = true;
                         dock.collapse_deadline = None;
@@ -1744,13 +2075,18 @@ impl AppState {
         if !self.anim_running {
             self.anim_running = true;
             self.last_anim_tick = Instant::now();
-            unsafe { let _ = SetTimer(self.controller_hwnd, TIMER_ANIM, 8, None); }
+            unsafe {
+                let _ = SetTimer(self.controller_hwnd, TIMER_ANIM, 8, None);
+            }
         }
     }
 
     fn step_animations(&mut self) {
         let now = Instant::now();
-        let dt = now.duration_since(self.last_anim_tick).as_secs_f32().clamp(0.001, 0.05);
+        let dt = now
+            .duration_since(self.last_anim_tick)
+            .as_secs_f32()
+            .clamp(0.001, 0.05);
         self.last_anim_tick = now;
 
         let mut any_active = false;
@@ -1767,8 +2103,6 @@ impl AppState {
                 } else {
                     0.0f32
                 };
-                // True frame-rate-independent delta-time smoothing:
-                // Silky ~180ms drag-up/unfold expanding, ultra-snappy ~100ms collapse inward going down!
                 let rate = if target_exp > dock.expand_progress {
                     18.0f32
                 } else {
@@ -1787,7 +2121,11 @@ impl AppState {
 
                 if dock.expand_progress > 0.1 {
                     for (i, val) in dock.hover_amounts.iter_mut().enumerate() {
-                        let target = if dock.hover_index == Some(i) { 1.0 } else { 0.0 };
+                        let target = if dock.hover_index == Some(i) {
+                            1.0
+                        } else {
+                            0.0
+                        };
                         let diff = target - *val;
                         if diff.abs() > 0.008 {
                             *val += diff * icon_alpha;
@@ -1808,7 +2146,9 @@ impl AppState {
 
         if !any_active && self.anim_running {
             self.anim_running = false;
-            unsafe { let _ = KillTimer(self.controller_hwnd, TIMER_ANIM); }
+            unsafe {
+                let _ = KillTimer(self.controller_hwnd, TIMER_ANIM);
+            }
         }
     }
 
@@ -1850,20 +2190,37 @@ impl AppState {
         if let Ok(exe) = std::env::current_exe() {
             let _ = Command::new(exe).arg("--restarting").spawn();
         }
-        unsafe { PostQuitMessage(0); }
+        unsafe {
+            PostQuitMessage(0);
+        }
     }
 }
 
 fn open_config_folder() {
     let dir = Config::config_dir();
     let _ = std::fs::create_dir_all(&dir);
-    let wide: Vec<u16> = OsStr::new(&dir).encode_wide().chain(std::iter::once(0)).collect();
+    let wide: Vec<u16> = OsStr::new(&dir)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
     unsafe {
-        let _ = ShellExecuteW(HWND::default(), w!("open"), PCWSTR(wide.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+        let _ = ShellExecuteW(
+            HWND::default(),
+            w!("open"),
+            PCWSTR(wide.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
     }
 }
 
-unsafe extern "system" fn popover_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+unsafe extern "system" fn popover_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     match msg {
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
@@ -1875,7 +2232,12 @@ unsafe extern "system" fn popover_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, 
     }
 }
 
-unsafe extern "system" fn start_menu_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+unsafe extern "system" fn start_menu_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     match msg {
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
@@ -1936,7 +2298,7 @@ unsafe extern "system" fn start_menu_wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                             let total_rows = if is_search {
                                 count
                             } else {
-                                (count + StartMenuSurface::GRID_COLS - 1) / StartMenuSurface::GRID_COLS
+                                count.div_ceil(StartMenuSurface::GRID_COLS)
                             };
                             let vis_rows = if is_search {
                                 StartMenuSurface::LIST_MAX
@@ -1988,9 +2350,14 @@ unsafe extern "system" fn start_menu_wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                                 let is_search = !sm.query.trim().is_empty();
                                 let count = filter_start_apps(&apps, &sm.query).len();
                                 if count > 0 {
-                                    let step = if is_search { 1 } else { StartMenuSurface::GRID_COLS };
+                                    let step = if is_search {
+                                        1
+                                    } else {
+                                        StartMenuSurface::GRID_COLS
+                                    };
                                     if vk == VK_DOWN.0 {
-                                        sm.selected_index = (sm.selected_index + step).min(count - 1);
+                                        sm.selected_index =
+                                            (sm.selected_index + step).min(count - 1);
                                     } else if vk == VK_UP.0 {
                                         sm.selected_index = sm.selected_index.saturating_sub(step);
                                     } else if vk == VK_RIGHT.0 {
@@ -1998,7 +2365,6 @@ unsafe extern "system" fn start_menu_wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                                     } else if vk == VK_LEFT.0 {
                                         sm.selected_index = sm.selected_index.saturating_sub(1);
                                     }
-                                    // Keep selection inside visible viewport
                                     let sel_row = if is_search {
                                         sm.selected_index
                                     } else {
@@ -2126,7 +2492,9 @@ unsafe extern "system" fn start_menu_wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                                 StartMenuSurface::GRID_MAX
                             };
                             let filtered = filter_start_apps(&apps, &sm.query);
-                            for (i, app) in filtered.iter().skip(page_start).take(page_cap).enumerate() {
+                            for (i, app) in
+                                filtered.iter().skip(page_start).take(page_cap).enumerate()
+                            {
                                 let rect = if is_search {
                                     StartMenuSurface::list_row_rect(i)
                                 } else {
@@ -2140,7 +2508,10 @@ unsafe extern "system" fn start_menu_wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                             if launch.is_none() {
                                 for (act, rect) in StartMenuSurface::power_button_rects() {
                                     if rect_contains(&rect, x, y) {
-                                        let needs_confirm = matches!(act, PowerAction::Restart | PowerAction::Shutdown);
+                                        let needs_confirm = matches!(
+                                            act,
+                                            PowerAction::Restart | PowerAction::Shutdown
+                                        );
                                         if needs_confirm && sm.confirm_power != Some(act) {
                                             sm.confirm_power = Some(act);
                                             need_redraw = true;
@@ -2171,7 +2542,12 @@ unsafe extern "system" fn start_menu_wndproc(hwnd: HWND, msg: u32, wparam: WPARA
     }
 }
 
-unsafe extern "system" fn unified_center_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+unsafe extern "system" fn unified_center_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     match msg {
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
@@ -2329,7 +2705,11 @@ unsafe extern "system" fn unified_center_wndproc(hwnd: HWND, msg: u32, wparam: W
                             if rect_contains(&UnifiedCenterSurface::mute_rect(), x, y) {
                                 uc.audio = toggle_mute();
                                 action = UnifiedClick::Redraw;
-                            } else if rect_contains(&UnifiedCenterSurface::clear_or_action_rect(), x, y) {
+                            } else if rect_contains(
+                                &UnifiedCenterSurface::clear_or_action_rect(),
+                                x,
+                                y,
+                            ) {
                                 action = if ns.access_allowed && !ns.items.is_empty() {
                                     UnifiedClick::ClearAll
                                 } else {
@@ -2341,10 +2721,13 @@ unsafe extern "system" fn unified_center_wndproc(hwnd: HWND, msg: u32, wparam: W
                             } else if rect_contains(&UnifiedCenterSurface::cal_next_rect(), x, y) {
                                 uc.month_offset += 1;
                                 action = UnifiedClick::Redraw;
-                            } else if rect_contains(&UnifiedCenterSurface::cal_header_rect(), x, y) {
+                            } else if rect_contains(&UnifiedCenterSurface::cal_header_rect(), x, y)
+                            {
                                 uc.month_offset = 0;
                                 action = UnifiedClick::Redraw;
-                            } else if !ns.access_allowed && rect_contains(&UnifiedCenterSurface::grant_access_rect(), x, y) {
+                            } else if !ns.access_allowed
+                                && rect_contains(&UnifiedCenterSurface::grant_access_rect(), x, y)
+                            {
                                 action = UnifiedClick::OpenAccessSettings;
                             } else {
                                 for (act, rect) in UnifiedCenterSurface::quick_tile_rects() {
@@ -2361,7 +2744,11 @@ unsafe extern "system" fn unified_center_wndproc(hwnd: HWND, msg: u32, wparam: W
                                         .take(UnifiedCenterSurface::VISIBLE_CARDS)
                                         .enumerate()
                                     {
-                                        if rect_contains(&UnifiedCenterSurface::dismiss_button_rect(i), x, y) {
+                                        if rect_contains(
+                                            &UnifiedCenterSurface::dismiss_button_rect(i),
+                                            x,
+                                            y,
+                                        ) {
                                             action = UnifiedClick::Dismiss(item.id);
                                             break;
                                         }
@@ -2396,7 +2783,12 @@ unsafe extern "system" fn unified_center_wndproc(hwnd: HWND, msg: u32, wparam: W
     }
 }
 
-unsafe extern "system" fn media_card_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+unsafe extern "system" fn media_card_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     match msg {
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
@@ -2488,7 +2880,8 @@ unsafe extern "system" fn media_card_wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                                 let _ = ReleaseCapture();
                                 if media.can_seek {
                                     let tl = MediaCardSurface::timeline_rect();
-                                    let frac = ((x - tl.left) / (tl.right - tl.left)).clamp(0.0, 1.0);
+                                    let frac =
+                                        ((x - tl.left) / (tl.right - tl.left)).clamp(0.0, 1.0);
                                     seek_to = Some(frac as f64 * media.duration_secs);
                                 }
                                 return;
@@ -2556,8 +2949,9 @@ unsafe extern "system" fn tray_popover_wndproc(
                             }
                             let x_dip = x_px / pop.scale;
                             let y_dip = y_px / pop.scale;
-                            let hit = (0..pop.items.len())
-                                .find(|&i| rect_contains(&TrayPopoverSurface::cell_rect(i), x_dip, y_dip));
+                            let hit = (0..pop.items.len()).find(|&i| {
+                                rect_contains(&TrayPopoverSurface::cell_rect(i), x_dip, y_dip)
+                            });
                             if hit != pop.hover_index {
                                 pop.hover_index = hit;
                                 changed = true;
@@ -2654,14 +3048,23 @@ unsafe extern "system" fn tray_popover_wndproc(
                 if let Ok(hmenu) = CreatePopupMenu() {
                     let _ = AppendMenuW(hmenu, MF_STRING, TRAY_CTX_OPEN as usize, w!("Open"));
                     if !item.is_riceland {
-                        let _ = AppendMenuW(hmenu, MF_STRING, TRAY_CTX_KILL as usize, w!("End Background Process"));
+                        let _ = AppendMenuW(
+                            hmenu,
+                            MF_STRING,
+                            TRAY_CTX_KILL as usize,
+                            w!("End Background Process"),
+                        );
                     }
                     let mut pt = POINT::default();
                     let _ = GetCursorPos(&mut pt);
                     let _ = SetForegroundWindow(hwnd);
                     let sel = TrackPopupMenu(
                         hmenu,
-                        TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY,
+                        TPM_LEFTALIGN
+                            | TPM_BOTTOMALIGN
+                            | TPM_RIGHTBUTTON
+                            | TPM_RETURNCMD
+                            | TPM_NONOTIFY,
                         pt.x,
                         pt.y,
                         0,
@@ -2780,7 +3183,8 @@ unsafe extern "system" fn controller_wndproc(
                 if let Ok(mut b) = s.try_borrow_mut() {
                     if let Some(st) = b.as_mut() {
                         let latest = WindowsTaskbarSettings::read_from_registry();
-                        let changed = latest.mm_taskbar_enabled != st.win_settings.mm_taskbar_enabled
+                        let changed = latest.mm_taskbar_enabled
+                            != st.win_settings.mm_taskbar_enabled
                             || latest.mm_taskbar_mode != st.win_settings.mm_taskbar_mode
                             || latest.alignment != st.win_settings.alignment;
                         if changed {
@@ -2979,7 +3383,11 @@ unsafe extern "system" fn dock_wndproc(
                     })
                     .unwrap_or(false)
             });
-            LRESULT(if hit { HTCLIENT as isize } else { HTTRANSPARENT as isize })
+            LRESULT(if hit {
+                HTCLIENT as isize
+            } else {
+                HTTRANSPARENT as isize
+            })
         }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
@@ -3009,8 +3417,10 @@ unsafe extern "system" fn dock_wndproc(
                                 dock.tracking_mouse = true;
                             }
                             if dock.is_expanded {
-                                let x_dip = (x_px - dock.visible_client_rect.left as f32) / dock.monitor.scale;
-                                let y_dip = (y_px - dock.visible_client_rect.top as f32) / dock.monitor.scale;
+                                let x_dip = (x_px - dock.visible_client_rect.left as f32)
+                                    / dock.monitor.scale;
+                                let y_dip = (y_px - dock.visible_client_rect.top as f32)
+                                    / dock.monitor.scale;
 
                                 let hit = dock
                                     .layout
@@ -3107,12 +3517,17 @@ unsafe extern "system" fn dock_wndproc(
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
-            // Scroll wheel over Clock adjusts Windows master volume live!
             let delta = ((wparam.0 >> 16) as i16) as i32;
             let on_clock = APP_STATE.with(|s| {
                 s.try_borrow()
                     .ok()
-                    .and_then(|b| b.as_ref().and_then(|st| st.docks.get(&key).map(|d| d.hover_widget == HoverWidget::Clock)))
+                    .and_then(|b| {
+                        b.as_ref().and_then(|st| {
+                            st.docks
+                                .get(&key)
+                                .map(|d| d.hover_widget == HoverWidget::Clock)
+                        })
+                    })
                     .unwrap_or(false)
             });
             if on_clock {
@@ -3155,8 +3570,10 @@ unsafe extern "system" fn dock_wndproc(
                             if !dock.is_expanded {
                                 return;
                             }
-                            let x_dip = (x_px - dock.visible_client_rect.left as f32) / dock.monitor.scale;
-                            let y_dip = (y_px - dock.visible_client_rect.top as f32) / dock.monitor.scale;
+                            let x_dip =
+                                (x_px - dock.visible_client_rect.left as f32) / dock.monitor.scale;
+                            let y_dip =
+                                (y_px - dock.visible_client_rect.top as f32) / dock.monitor.scale;
 
                             if rect_contains(&dock.layout.start_rect, x_dip, y_dip) {
                                 res = ClickResult::StartMenu;
@@ -3280,8 +3697,10 @@ unsafe extern "system" fn dock_wndproc(
                 if let Ok(b) = s.try_borrow() {
                     if let Some(st) = b.as_ref() {
                         if let Some(dock) = st.docks.get(&key) {
-                            let x_dip = (x_px - dock.visible_client_rect.left as f32) / dock.monitor.scale;
-                            let y_dip = (y_px - dock.visible_client_rect.top as f32) / dock.monitor.scale;
+                            let x_dip =
+                                (x_px - dock.visible_client_rect.left as f32) / dock.monitor.scale;
+                            let y_dip =
+                                (y_px - dock.visible_client_rect.top as f32) / dock.monitor.scale;
                             if let Some(ref m) = dock.layout.media {
                                 if rect_contains(&m.container, x_dip, y_dip) {
                                     media_quick_toggle = true;
@@ -3320,9 +3739,11 @@ unsafe extern "system" fn dock_wndproc(
                     .and_then(|b| {
                         b.as_ref().and_then(|st| {
                             st.docks.get(&key).map(|d| {
-                                d.layout.media.as_ref().map_or(false, |m| {
-                                    let xd = (x_px - d.visible_client_rect.left as f32) / d.monitor.scale;
-                                    let yd = (y_px - d.visible_client_rect.top as f32) / d.monitor.scale;
+                                d.layout.media.as_ref().is_some_and(|m| {
+                                    let xd = (x_px - d.visible_client_rect.left as f32)
+                                        / d.monitor.scale;
+                                    let yd =
+                                        (y_px - d.visible_client_rect.top as f32) / d.monitor.scale;
                                     rect_contains(&m.container, xd, yd)
                                 })
                             })
@@ -3356,8 +3777,10 @@ unsafe fn handle_dock_right_click(hwnd: HWND, key: isize, x_px: f32, y_px: f32) 
                 st.menu_open = true;
                 if let Some(dock) = st.docks.get(&key) {
                     if dock.is_expanded {
-                        let x_dip = (x_px - dock.visible_client_rect.left as f32) / dock.monitor.scale;
-                        let y_dip = (y_px - dock.visible_client_rect.top as f32) / dock.monitor.scale;
+                        let x_dip =
+                            (x_px - dock.visible_client_rect.left as f32) / dock.monitor.scale;
+                        let y_dip =
+                            (y_px - dock.visible_client_rect.top as f32) / dock.monitor.scale;
                         if let Some(slot) = dock
                             .layout
                             .slots
@@ -3388,7 +3811,12 @@ unsafe fn handle_dock_right_click(hwnd: HWND, key: isize, x_px: f32, y_px: f32) 
             let _ = AppendMenuW(hmenu, MF_STRING, CTX_FOCUS as usize, w!("Focus / Minimize"));
         }
         if !item.exe_path.is_empty() {
-            let _ = AppendMenuW(hmenu, MF_STRING, CTX_NEW_INSTANCE as usize, w!("Open New Window"));
+            let _ = AppendMenuW(
+                hmenu,
+                MF_STRING,
+                CTX_NEW_INSTANCE as usize,
+                w!("Open New Window"),
+            );
             let pin_label = if item.is_pinned {
                 w!("Unpin from Dock")
             } else {
@@ -3406,22 +3834,49 @@ unsafe fn handle_dock_right_click(hwnd: HWND, key: isize, x_px: f32, y_px: f32) 
     let (media_on, viz_on) = APP_STATE.with(|s| {
         s.try_borrow()
             .ok()
-            .and_then(|b| b.as_ref().map(|st| (st.config.layout.show_media, st.config.layout.show_visualizer)))
+            .and_then(|b| {
+                b.as_ref().map(|st| {
+                    (
+                        st.config.layout.show_media,
+                        st.config.layout.show_visualizer,
+                    )
+                })
+            })
             .unwrap_or((true, true))
     });
     let media_flag = MF_STRING | if media_on { MF_CHECKED } else { MF_UNCHECKED };
     let viz_flag = MF_STRING | if viz_on { MF_CHECKED } else { MF_UNCHECKED };
-    let _ = AppendMenuW(hmenu, media_flag, CTX_TOGGLE_MEDIA as usize, w!("Music Widget in Dock"));
-    let _ = AppendMenuW(hmenu, viz_flag, CTX_TOGGLE_VIZ as usize, w!("PSP Audio Wave Bars"));
+    let _ = AppendMenuW(
+        hmenu,
+        media_flag,
+        CTX_TOGGLE_MEDIA as usize,
+        w!("Music Widget in Dock"),
+    );
+    let _ = AppendMenuW(
+        hmenu,
+        viz_flag,
+        CTX_TOGGLE_VIZ as usize,
+        w!("PSP Audio Wave Bars"),
+    );
     let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, None);
-    let _ = AppendMenuW(hmenu, MF_STRING, CTX_SETTINGS as usize, w!("Riceland Settings"));
+    let _ = AppendMenuW(
+        hmenu,
+        MF_STRING,
+        CTX_SETTINGS as usize,
+        w!("Riceland Settings"),
+    );
     let _ = AppendMenuW(
         hmenu,
         MF_STRING,
         CTX_RESTORE_TASKBAR as usize,
         w!("Turn Off Dock (Restore Taskbar)"),
     );
-    let _ = AppendMenuW(hmenu, MF_STRING, CTX_RESTART as usize, w!("Restart Riceland"));
+    let _ = AppendMenuW(
+        hmenu,
+        MF_STRING,
+        CTX_RESTART as usize,
+        w!("Restart Riceland"),
+    );
     let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, None);
     let _ = AppendMenuW(hmenu, MF_STRING, CTX_QUIT as usize, w!("Quit Riceland"));
 

@@ -40,15 +40,15 @@ impl TrayManager {
 
     fn add(&mut self) {
         unsafe {
-            let mut nid = NOTIFYICONDATAW::default();
-            nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
-            nid.hWnd = self.hwnd;
-            nid.uID = 1;
-            nid.uFlags = NIF_MESSAGE | NIF_TIP | NIF_ICON;
-            nid.uCallbackMessage = WM_TRAY_ICON;
-            if let Some(icon) = self.hicon {
-                nid.hIcon = icon;
-            }
+            let mut nid = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: self.hwnd,
+                uID: 1,
+                uFlags: NIF_MESSAGE | NIF_TIP | NIF_ICON,
+                uCallbackMessage: WM_TRAY_ICON,
+                hIcon: self.hicon.unwrap_or_default(),
+                ..Default::default()
+            };
             let tip = "Riceland — Windows Dock";
             for (dst, ch) in nid.szTip.iter_mut().zip(tip.encode_utf16()) {
                 *dst = ch;
@@ -81,7 +81,12 @@ pub fn show_tray_context_menu(hwnd: HWND, dock_enabled: bool) {
         let _ = AppendMenuW(hmenu, MF_STRING, IDM_TOGGLE, toggle_label);
         let _ = AppendMenuW(hmenu, MF_STRING, IDM_RESTART, w!("Restart Riceland"));
         let _ = AppendMenuW(hmenu, MF_STRING, IDM_RELOAD, w!("Reload config.json"));
-        let _ = AppendMenuW(hmenu, MF_STRING, IDM_OPEN_CONFIG_DIR, w!("Open Config Folder"));
+        let _ = AppendMenuW(
+            hmenu,
+            MF_STRING,
+            IDM_OPEN_CONFIG_DIR,
+            w!("Open Config Folder"),
+        );
         let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(hmenu, MF_STRING, IDM_QUIT, w!("Quit Riceland"));
 
@@ -105,10 +110,12 @@ impl Drop for TrayManager {
     fn drop(&mut self) {
         unsafe {
             if self.added {
-                let mut nid = NOTIFYICONDATAW::default();
-                nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
-                nid.hWnd = self.hwnd;
-                nid.uID = 1;
+                let nid = NOTIFYICONDATAW {
+                    cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                    hWnd: self.hwnd,
+                    uID: 1,
+                    ..Default::default()
+                };
                 let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
             }
             if let Some(icon) = self.hicon.take() {

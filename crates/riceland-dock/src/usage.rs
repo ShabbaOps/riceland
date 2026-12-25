@@ -99,7 +99,6 @@ fn collect_running_tool_usage(
 
     let mut out = Vec::new();
 
-    // 1) Antigravity (left column)
     if procs.iter().any(|p| p.contains("antigravity")) {
         let agy_dir = home_path.join(".gemini").join("antigravity").join("brain");
         let ts_list = collect_antigravity_timestamps(&agy_dir, cutoff_7d, cache);
@@ -114,7 +113,6 @@ fn collect_running_tool_usage(
         ));
     }
 
-    // 2) Claude (right column)
     if procs.iter().any(|p| p.contains("claude")) {
         let claude_dir = home_path.join(".claude").join("projects");
         let ts_list = collect_claude_timestamps(&claude_dir, cutoff_7d, cache);
@@ -129,7 +127,6 @@ fn collect_running_tool_usage(
         ));
     }
 
-    // 3) Codex (if running)
     if procs.iter().any(|p| p.contains("codex")) {
         let codex_base = home_path.join(".codex");
         if let Some((p5, p7, r5, r7)) = read_codex_rate_limits(&codex_base, now) {
@@ -224,10 +221,11 @@ fn to_pct(count: u32, limit: u32) -> u8 {
     if limit == 0 {
         return 0;
     }
-    ((count as f32 / limit as f32) * 100.0).round().clamp(0.0, 100.0) as u8
+    ((count as f32 / limit as f32) * 100.0)
+        .round()
+        .clamp(0.0, 100.0) as u8
 }
 
-/// Scans Antigravity brain transcripts for MODEL PLANNER_RESPONSE steps using cached streaming I/O.
 fn collect_antigravity_timestamps(
     brain_dir: &Path,
     cutoff_7d: DateTime<Utc>,
@@ -290,7 +288,6 @@ fn parse_antigravity_transcript(path: &Path) -> Vec<DateTime<Utc>> {
     list
 }
 
-/// Scans Claude/Codex project JSONL logs deduplicating by assistant message ID, using cached streaming I/O.
 fn collect_claude_timestamps(
     root: &Path,
     cutoff_7d: DateTime<Utc>,

@@ -38,7 +38,6 @@ pub struct MediaState {
 }
 
 impl MediaState {
-    /// Returns smoothly interpolated playback position in seconds.
     pub fn estimated_position_secs(&self) -> f64 {
         let base = self.position_secs.max(0.0);
         let pos = if self.is_playing {
@@ -94,13 +93,13 @@ pub fn start_media_poller(shared: Arc<Mutex<MediaState>>) {
         let mut cached_cover: Option<Arc<IconBitmap>> = None;
 
         loop {
-            let next = poll_media_once(&mut cached_cover_key, &mut cached_cover).unwrap_or_default();
+            let next =
+                poll_media_once(&mut cached_cover_key, &mut cached_cover).unwrap_or_default();
             let changed = if let Ok(mut guard) = shared.lock() {
                 if !guard.meta_eq(&next) {
                     *guard = next;
                     true
                 } else {
-                    // Always keep fresh timeline timestamps updated
                     guard.position_secs = next.position_secs;
                     guard.duration_secs = next.duration_secs;
                     guard.polled_at = next.polled_at;
@@ -217,7 +216,10 @@ fn poll_media_once(
     let props = session.TryGetMediaPropertiesAsync().ok()?.get().ok()?;
     let title = props.Title().map(|s| s.to_string()).unwrap_or_default();
     let artist = props.Artist().map(|s| s.to_string()).unwrap_or_default();
-    let album = props.AlbumTitle().map(|s| s.to_string()).unwrap_or_default();
+    let album = props
+        .AlbumTitle()
+        .map(|s| s.to_string())
+        .unwrap_or_default();
     let source_raw = session
         .SourceAppUserModelId()
         .map(|s| s.to_string())
@@ -303,13 +305,18 @@ fn decode_image_bytes_wic(bytes: &[u8]) -> Option<IconBitmap> {
             return None;
         }
 
-        // Scale down large covers to max 160px on longest side to stay ultra-lightweight in RAM
         let max_dim = 160u32;
         let (tw, th) = if w > max_dim || h > max_dim {
             if w >= h {
-                (max_dim, ((h as f32 / w as f32) * max_dim as f32).round().max(1.0) as u32)
+                (
+                    max_dim,
+                    ((h as f32 / w as f32) * max_dim as f32).round().max(1.0) as u32,
+                )
             } else {
-                (((w as f32 / h as f32) * max_dim as f32).round().max(1.0) as u32, max_dim)
+                (
+                    ((w as f32 / h as f32) * max_dim as f32).round().max(1.0) as u32,
+                    max_dim,
+                )
             }
         } else {
             (w, h)
@@ -351,7 +358,9 @@ fn decode_image_bytes_wic(bytes: &[u8]) -> Option<IconBitmap> {
 
         let stride = tw * 4;
         let mut bgra = vec![0u8; (stride * th) as usize];
-        converter.CopyPixels(std::ptr::null(), stride, &mut bgra).ok()?;
+        converter
+            .CopyPixels(std::ptr::null(), stride, &mut bgra)
+            .ok()?;
         Some(IconBitmap {
             width: tw,
             height: th,

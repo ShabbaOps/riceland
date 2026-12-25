@@ -39,10 +39,7 @@ impl Default for SpectrumState {
     }
 }
 
-/// In-place iterative Radix-2 Cooley-Tukey FFT on `FFT_N = 512` complex samples.
-/// Captures EVERY frequency bin (0..256) with zero gaps in <0.04ms!
 fn fft_512(re: &mut [f32; FFT_N], im: &mut [f32; FFT_N]) {
-    // Bit-reversal permutation
     let mut j = 0usize;
     for i in 1..FFT_N {
         let mut bit = FFT_N >> 1;
@@ -88,8 +85,6 @@ fn fft_512(re: &mut [f32; FFT_N], im: &mut [f32; FFT_N]) {
     }
 }
 
-/// Spawns a lightweight background thread capturing real Windows system audio via WASAPI Loopback
-/// whenever `enabled` is true. Sleeps cleanly with 0% CPU when disabled.
 pub fn start_visualizer_thread(shared: Arc<Mutex<SpectrumState>>, enabled: Arc<AtomicBool>) {
     std::thread::spawn(move || {
         unsafe {
@@ -122,17 +117,16 @@ pub fn start_visualizer_thread(shared: Arc<Mutex<SpectrumState>>, enabled: Arc<A
                 continue;
             };
 
-            // Precompute 16 log-spaced FFT bin ranges covering 45 Hz .. 12 kHz
             let bin_hz = sample_rate as f32 / FFT_N as f32;
             let f_min = 45.0f32;
             let f_max = (sample_rate as f32 * 0.42).min(12000.0);
             let mut band_bins = [(1usize, 2usize); 16];
-            for b in 0..16 {
+            for (b, slot) in band_bins.iter_mut().enumerate() {
                 let f0 = f_min * (f_max / f_min).powf(b as f32 / 16.0);
                 let f1 = f_min * (f_max / f_min).powf((b + 1) as f32 / 16.0);
                 let b0 = ((f0 / bin_hz).floor() as usize).clamp(1, FFT_N / 2 - 2);
                 let b1 = ((f1 / bin_hz).ceil() as usize).clamp(b0 + 1, FFT_N / 2 - 1);
-                band_bins[b] = (b0, b1);
+                *slot = (b0, b1);
             }
 
             let mut local = SpectrumState::default();
@@ -236,14 +230,14 @@ pub fn start_visualizer_thread(shared: Arc<Mutex<SpectrumState>>, enabled: Arc<A
                         let mut peak_bin = 0.0f32;
                         let count = (b1 - b0).max(1) as f32;
                         for k in b0..b1 {
-                            let mag = (re[k] * re[k] + im[k] * im[k]).sqrt() / (FFT_N as f32 * 0.25);
+                            let mag =
+                                (re[k] * re[k] + im[k] * im[k]).sqrt() / (FFT_N as f32 * 0.25);
                             sum_sq += mag * mag;
                             if mag > peak_bin {
                                 peak_bin = mag;
                             }
                         }
                         let rms = (sum_sq / count).sqrt();
-                        // Perceptual treble boost so high frequencies dance vividly alongside bass
                         let lift = 1.0 + (b as f32 / 15.0).powf(1.2) * 3.4;
                         let energy = (peak_bin * 0.65 + rms * 0.35) * lift;
                         raw16[b] = energy;
@@ -252,7 +246,6 @@ pub fn start_visualizer_thread(shared: Arc<Mutex<SpectrumState>>, enabled: Arc<A
                         }
                     }
 
-                    // Smooth Automatic Gain Control: adapts to quiet lo-fi AND loud tracks alike!
                     if frame_max > agc_env {
                         agc_env += (frame_max - agc_env) * 0.28;
                     } else {
@@ -260,16 +253,14 @@ pub fn start_visualizer_thread(shared: Arc<Mutex<SpectrumState>>, enabled: Arc<A
                     }
                     let norm_denom = agc_env.max(0.015);
                     for v in raw16.iter_mut() {
-                        // Gentle power curve for punchy dynamic contrast
                         let norm = (*v / norm_denom).clamp(0.0, 1.3);
                         *v = norm.powf(0.72).clamp(0.0, 1.0);
                     }
                 }
 
-                // Map 16 bands symmetrically into 32 PSP wave bars with natural wave roll-off
                 let mut target32 = [0.0f32; NUM_BARS];
                 let half_span = (NUM_BARS as f32 - 1.0) * 0.5;
-                for i in 0..NUM_BARS {
+                for (i, slot) in target32.iter_mut().enumerate() {
                     let dist = ((i as f32 - half_span).abs() / half_span).clamp(0.0, 1.0);
                     let f_idx = dist * 15.0;
                     let i0 = (f_idx.floor() as usize).min(15);
@@ -277,16 +268,23 @@ pub fn start_visualizer_thread(shared: Arc<Mutex<SpectrumState>>, enabled: Arc<A
                     let frac = f_idx - i0 as f32;
                     let interp = raw16[i0] * (1.0 - frac) + raw16[i1] * frac;
                     let wave_env = (1.0 - dist.powf(2.4) * 0.16).clamp(0.76, 1.0);
-                    target32[i] = (interp * wave_env).clamp(0.0, 1.0);
+                    *slot = (interp * wave_env).clamp(0.0, 1.0);
                 }
 
-                // Extra-silky horizontal wave continuity (liquid Cava-style flow)
                 let mut blended = [0.0f32; NUM_BARS];
                 for i in 0..NUM_BARS {
                     let l2 = if i >= 2 { target32[i - 2] } else { target32[0] };
                     let l1 = if i >= 1 { target32[i - 1] } else { target32[0] };
-                    let r1 = if i + 1 < NUM_BARS { target32[i + 1] } else { target32[NUM_BARS - 1] };
-                    let r2 = if i + 2 < NUM_BARS { target32[i + 2] } else { target32[NUM_BARS - 1] };
+                    let r1 = if i + 1 < NUM_BARS {
+                        target32[i + 1]
+                    } else {
+                        target32[NUM_BARS - 1]
+                    };
+                    let r2 = if i + 2 < NUM_BARS {
+                        target32[i + 2]
+                    } else {
+                        target32[NUM_BARS - 1]
+                    };
                     blended[i] = target32[i] * 0.44 + (l1 + r1) * 0.21 + (l2 + r2) * 0.07;
                 }
 
@@ -369,7 +367,6 @@ fn init_wasapi_loopback() -> Option<(IAudioClient, IAudioCaptureClient, u32, u16
     }
 }
 
-/// Reusable 32-bit premultiplied BGRA DIBSection cache — zero GDI/heap allocations per animation frame!
 pub struct CachedLayeredDib {
     mem_dc: HDC,
     hbmp: HBITMAP,
@@ -404,14 +401,16 @@ impl CachedLayeredDib {
         unsafe {
             let screen_dc = GetDC(HWND::default());
             let mem_dc = CreateCompatibleDC(screen_dc);
-            let mut bmi = BITMAPINFO::default();
-            bmi.bmiHeader = BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w_px,
-                biHeight: -h_px,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w_px,
+                    biHeight: -h_px,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
                 ..Default::default()
             };
             let mut bits_ptr: *mut core::ffi::c_void = std::ptr::null_mut();
@@ -510,8 +509,6 @@ impl Drop for CachedLayeredDib {
     }
 }
 
-/// Renders refined, minimal, per-pixel antialiased hairline wave bars (no tacky floating caps)
-/// directly onto a click-through `WS_EX_LAYERED` window using a cached DIBSection.
 #[allow(clippy::too_many_arguments)]
 pub fn present_psp_bars_layered(
     dib: &mut CachedLayeredDib,
@@ -539,8 +536,9 @@ pub fn present_psp_bars_layered(
     let pixels = dib.pixels_mut();
     pixels.fill(0);
 
-    // Stretch end-to-end flush with the dock's rounded corners at ANY dock width
-    let inset_x = (config.layout.corner_radius * 0.75 * scale).round().max(5.0);
+    let inset_x = (config.layout.corner_radius * 0.75 * scale)
+        .round()
+        .max(5.0);
     let usable_w = (w as f32 - inset_x * 2.0).max(16.0);
     let bar_w = (2.0 * scale).clamp(2.0, 3.0);
     let target_gap = (3.5 * scale).max(3.0);
@@ -580,14 +578,12 @@ pub fn present_psp_bars_layered(
 
         for py in y_start..h {
             let py_f = py as f32 + 0.5;
-            // Subtle vertical alpha ramp: softly emerges out of the dock edge -> crisp satin tip
             let t_up = ((h as f32 - py_f) / bar_h).clamp(0.0, 1.0);
             let base_alpha = (0.14 + 0.56 * t_up.powf(0.85)).clamp(0.0, 0.72);
 
             for px in x_start..x_end {
                 let px_f = px as f32 + 0.5;
                 let dx = (px_f - cx).abs();
-                // True SDF coverage for a slim vertical capsule with rounded top
                 let cov = if py_f < cap_cy {
                     let dy = cap_cy - py_f;
                     let dist = (dx * dx + dy * dy).sqrt();

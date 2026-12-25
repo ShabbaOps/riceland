@@ -134,7 +134,6 @@ export default function App() {
 
   return (
     <div className="flex h-screen flex-col bg-[#18181b] text-[#e4e4e7]">
-      {/* Plain Header */}
       <header className="flex items-center justify-between border-b border-[#27272a] bg-[#141416] px-5 py-3">
         <div className="flex items-center gap-2.5">
           <span className="text-sm font-semibold text-zinc-100">Riceland</span>
@@ -164,7 +163,6 @@ export default function App() {
       </header>
 
       <div className="flex flex-1 overflow-hidden">
-        {/* Plain Sidebar */}
         <aside className="flex w-44 flex-col justify-between border-r border-[#27272a] bg-[#141416] p-2.5">
           <nav className="space-y-0.5">
             {(
@@ -203,7 +201,6 @@ export default function App() {
           </div>
         </aside>
 
-        {/* Content */}
         <main className="flex-1 overflow-y-auto p-6">
           {tab === "general" && (
             <div className="max-w-xl space-y-6">

@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -18,11 +22,29 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Run Gitleaks
         uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  repo-lint:
+    name: Repo Lint (No Comments / Stray Markdown)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Run Repo Lint
+        run: node .github/scripts/lint.mjs
 
   audit:
     name: Rust Security Audit
@@ -30,6 +52,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install cargo-audit
         uses: taiki-e/install-action@cargo-audit
@@ -38,11 +62,13 @@ jobs:
         run: cargo audit
 
   build-and-check:
-    name: Build & Check (Windows)
+    name: Build, Lint & Test (Windows)
     runs-on: windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -51,20 +77,26 @@ jobs:
           cache: npm
           cache-dependency-path: crates/riceland-settings/package-lock.json
 
-      - name: Build Settings Frontend
+      - name: Typecheck & Build Settings Frontend
         working-directory: crates/riceland-settings
         run: |
           npm ci
+          npm run typecheck
           npm run build
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Check Workspace
-        run: cargo check --workspace --all-targets
+      - name: Check Rust Formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run Tests
         run: cargo test --workspace

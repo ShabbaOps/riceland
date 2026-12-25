@@ -1,15 +1,15 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use windows::UI::Notifications::Management::{
-    UserNotificationListener, UserNotificationListenerAccessStatus,
-};
-use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_LWIN,
     VK_N,
 };
+use windows::UI::Notifications::Management::{
+    UserNotificationListener, UserNotificationListenerAccessStatus,
+};
+use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds};
 
 use crate::dock_window::{post_to_controller, WM_APP_WIDGETS_UPDATED};
 use crate::windows_tracker::launch_app;
@@ -57,7 +57,9 @@ fn poll_notifications_once() -> NotificationState {
     let Ok(listener) = UserNotificationListener::Current() else {
         return NotificationState::default();
     };
-    let status = listener.GetAccessStatus().unwrap_or(UserNotificationListenerAccessStatus::Unspecified);
+    let status = listener
+        .GetAccessStatus()
+        .unwrap_or(UserNotificationListenerAccessStatus::Unspecified);
     if status != UserNotificationListenerAccessStatus::Allowed {
         return NotificationState {
             access_allowed: false,

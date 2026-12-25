@@ -17,7 +17,6 @@ use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
 use crate::dock_window::{post_to_controller, WM_APP_WIDGETS_UPDATED};
 use crate::windows_tracker::launch_app;
 
-/// PKEY_Device_FriendlyName: {a45c254e-df1c-4efd-8020-67d146a850e0}, pid 14
 const PKEY_DEVICE_FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY {
     fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
     pid: 14,
@@ -25,7 +24,7 @@ const PKEY_DEVICE_FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY {
 
 #[derive(Debug, Clone)]
 pub struct AudioState {
-    pub volume: f32, // 0.0 ..= 1.0
+    pub volume: f32,
     pub muted: bool,
     pub device_name: String,
 }
@@ -50,7 +49,9 @@ fn get_default_audio_device() -> Option<IMMDevice> {
     unsafe {
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-        enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()
+        enumerator
+            .GetDefaultAudioEndpoint(eRender, eMultimedia)
+            .ok()
     }
 }
 
@@ -63,7 +64,6 @@ fn read_device_name(device: &IMMDevice) -> String {
                     CoTaskMemFree(Some(pw.0 as *const core::ffi::c_void));
                     let trimmed = s.trim();
                     if !trimmed.is_empty() {
-                        // Trim long parenthetical driver suffixes for clean UI
                         if let Some(idx) = trimmed.find(" (") {
                             let head = trimmed[..idx].trim();
                             if !head.is_empty() {
@@ -92,7 +92,10 @@ pub fn read_audio_state() -> AudioState {
         };
     };
     unsafe {
-        let level = vol.GetMasterVolumeLevelScalar().unwrap_or(0.5).clamp(0.0, 1.0);
+        let level = vol
+            .GetMasterVolumeLevelScalar()
+            .unwrap_or(0.5)
+            .clamp(0.0, 1.0);
         let muted = vol.GetMute().map(|b| b.as_bool()).unwrap_or(false);
         AudioState {
             volume: level,

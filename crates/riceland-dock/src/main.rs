@@ -21,7 +21,7 @@ use std::time::Duration;
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use riceland_core::Config;
 use windows::core::w;
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_NOTIFY,
@@ -53,14 +53,12 @@ fn main() {
         std::thread::sleep(Duration::from_millis(350));
     }
 
-    // Panic hook: ALWAYS restore native Windows taskbars on any panic
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         restore_native_taskbars();
         prev_hook(info);
     }));
 
-    // Single-instance guard
     let mutex = unsafe { CreateMutexW(None, true, w!("Local\\RicelandDockSingleInstance")) };
     let Ok(mutex_handle) = mutex else {
         return;
@@ -89,13 +87,10 @@ fn main() {
         return;
     }
 
-    // Start live watcher on %APPDATA%\Riceland\config.json
     let _config_watcher = start_config_watcher();
 
-    // Start live Windows Taskbar Registry watcher thread
     start_registry_watcher();
 
-    // Standard Win32 message loop (0% idle CPU)
     unsafe {
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -143,7 +138,8 @@ fn start_registry_watcher() {
             return;
         }
         loop {
-            if RegNotifyChangeKeyValue(hkey, false, REG_NOTIFY_CHANGE_LAST_SET, None, false).is_err()
+            if RegNotifyChangeKeyValue(hkey, false, REG_NOTIFY_CHANGE_LAST_SET, None, false)
+                .is_err()
             {
                 break;
             }

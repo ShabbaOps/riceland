@@ -32,9 +32,13 @@ pub fn enumerate_monitors() -> Vec<MonitorInfo> {
     let mut monitors: Vec<MonitorInfo> = Vec::new();
     unsafe {
         let ptr = &mut monitors as *mut Vec<MonitorInfo>;
-        let _ = EnumDisplayMonitors(HDC::default(), None, Some(monitor_enum_proc), LPARAM(ptr as isize));
+        let _ = EnumDisplayMonitors(
+            HDC::default(),
+            None,
+            Some(monitor_enum_proc),
+            LPARAM(ptr as isize),
+        );
     }
-    // Primary first, then left-to-right, top-to-bottom
     monitors.sort_by(|a, b| {
         b.is_primary
             .cmp(&a.is_primary)
