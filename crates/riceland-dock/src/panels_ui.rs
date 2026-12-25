@@ -66,6 +66,18 @@ fn upload_bitmap(
     }
 }
 
+pub struct StartMenuCellLayout {
+    pub app_index: usize,
+    pub rect: D2D_RECT_F,
+}
+
+pub struct StartMenuVisibleLayout {
+    pub cells: Vec<StartMenuCellLayout>,
+    pub divider_y: Option<f32>,
+    pub total_rows: usize,
+    pub visible_rows: usize,
+}
+
 pub struct StartMenuSurface {
     rt: ID2D1HwndRenderTarget,
     bitmaps: HashMap<String, ID2D1Bitmap>,
@@ -76,7 +88,6 @@ impl StartMenuSurface {
     pub const H_DIP: f32 = 416.0;
     pub const GRID_COLS: usize = 4;
     pub const GRID_ROWS: usize = 3;
-    pub const GRID_MAX: usize = 12;
     pub const LIST_MAX: usize = 7;
 
     pub fn new(
@@ -103,31 +114,130 @@ impl StartMenuSurface {
         }
     }
 
-    pub fn grid_cell_rect(index: usize) -> D2D_RECT_F {
-        let col = index % Self::GRID_COLS;
-        let row = index / Self::GRID_COLS;
+    pub fn is_app_pinned(app: &StartAppEntry, pinned_apps: &[String]) -> bool {
+        pinned_apps.iter().any(|p| {
+            p.eq_ignore_ascii_case(&app.lnk_path) || p.eq_ignore_ascii_case(&app.name)
+        })
+    }
+
+    pub fn compute_visible_layout(
+        all_filtered: &[&StartAppEntry],
+        pinned_apps: &[String],
+        is_search: bool,
+        scroll_offset: usize,
+    ) -> StartMenuVisibleLayout {
+        if is_search {
+            let total_rows = all_filtered.len();
+            let visible_rows = Self::LIST_MAX;
+            let max_scroll = total_rows.saturating_sub(visible_rows);
+            let eff_scroll = scroll_offset.min(max_scroll);
+            let has_scroll = total_rows > visible_rows;
+            let right_edge = if has_scroll {
+                Self::W_DIP - 18.0
+            } else {
+                Self::W_DIP - 14.0
+            };
+            let mut cells = Vec::new();
+            for (vis_i, abs_idx) in (eff_scroll..total_rows).take(visible_rows).enumerate() {
+                let row_h = 38.0;
+                let y = 62.0 + vis_i as f32 * (row_h + 2.0);
+                cells.push(StartMenuCellLayout {
+                    app_index: abs_idx,
+                    rect: D2D_RECT_F {
+                        left: 14.0,
+                        top: y,
+                        right: right_edge,
+                        bottom: y + row_h,
+                    },
+                });
+            }
+            return StartMenuVisibleLayout {
+                cells,
+                divider_y: None,
+                total_rows,
+                visible_rows,
+            };
+        }
+
+        let pinned_count = all_filtered
+            .iter()
+            .take_while(|a| Self::is_app_pinned(a, pinned_apps))
+            .count();
+        let unpinned_count = all_filtered.len().saturating_sub(pinned_count);
+        let pinned_rows = pinned_count.div_ceil(Self::GRID_COLS);
+        let unpinned_rows = unpinned_count.div_ceil(Self::GRID_COLS);
+        let total_rows = pinned_rows + unpinned_rows;
+        let visible_rows = Self::GRID_ROWS;
+        let max_scroll = total_rows.saturating_sub(visible_rows);
+        let eff_scroll = scroll_offset.min(max_scroll);
+
         let cell_w = 96.0;
         let cell_h = 84.0;
         let gap_x = 8.0;
         let gap_y = 6.0;
-        let x = 14.0 + col as f32 * (cell_w + gap_x);
-        let y = 62.0 + row as f32 * (cell_h + gap_y);
-        D2D_RECT_F {
-            left: x,
-            top: y,
-            right: x + cell_w,
-            bottom: y + cell_h,
-        }
-    }
+        let divider_extra = 14.0;
+        let show_divider = pinned_count > 0 && unpinned_count > 0;
+        let has_scroll = total_rows > visible_rows;
+        let grid_w = Self::GRID_COLS as f32 * cell_w + (Self::GRID_COLS - 1) as f32 * gap_x;
+        let left_margin = if has_scroll {
+            14.0
+        } else {
+            ((Self::W_DIP - grid_w) * 0.5).max(14.0)
+        };
 
-    pub fn list_row_rect(index: usize) -> D2D_RECT_F {
-        let row_h = 38.0;
-        let y = 62.0 + index as f32 * (row_h + 2.0);
-        D2D_RECT_F {
-            left: 14.0,
-            top: y,
-            right: Self::W_DIP - 18.0,
-            bottom: y + row_h,
+        let mut cells = Vec::new();
+        let mut divider_y = None;
+        let mut cur_y = 62.0f32;
+        let viewport_bottom = Self::H_DIP - 64.0;
+
+        for row in eff_scroll..total_rows {
+            if show_divider && row == pinned_rows && row > eff_scroll {
+                divider_y = Some(cur_y + 4.0);
+                cur_y += divider_extra;
+            }
+            if cur_y + cell_h > viewport_bottom + 4.0 {
+                break;
+            }
+            if row < pinned_rows {
+                let row_start = row * Self::GRID_COLS;
+                let row_end = (row_start + Self::GRID_COLS).min(pinned_count);
+                for (col, abs_idx) in (row_start..row_end).enumerate() {
+                    let x = left_margin + col as f32 * (cell_w + gap_x);
+                    cells.push(StartMenuCellLayout {
+                        app_index: abs_idx,
+                        rect: D2D_RECT_F {
+                            left: x,
+                            top: cur_y,
+                            right: x + cell_w,
+                            bottom: cur_y + cell_h,
+                        },
+                    });
+                }
+            } else {
+                let u_row = row - pinned_rows;
+                let row_start = pinned_count + u_row * Self::GRID_COLS;
+                let row_end = (row_start + Self::GRID_COLS).min(all_filtered.len());
+                for (col, abs_idx) in (row_start..row_end).enumerate() {
+                    let x = left_margin + col as f32 * (cell_w + gap_x);
+                    cells.push(StartMenuCellLayout {
+                        app_index: abs_idx,
+                        rect: D2D_RECT_F {
+                            left: x,
+                            top: cur_y,
+                            right: x + cell_w,
+                            bottom: cur_y + cell_h,
+                        },
+                    });
+                }
+            }
+            cur_y += cell_h + gap_y;
+        }
+
+        StartMenuVisibleLayout {
+            cells,
+            divider_y,
+            total_rows,
+            visible_rows,
         }
     }
 
@@ -197,28 +307,22 @@ impl StartMenuSurface {
         icon_cache: &mut IconCache,
     ) {
         let is_search = !query.trim().is_empty();
-        let page_start = if is_search {
-            scroll_offset
-        } else {
-            scroll_offset * Self::GRID_COLS
-        };
-        let page_cap = if is_search {
-            Self::LIST_MAX
-        } else {
-            Self::GRID_MAX
-        };
-        let visible: Vec<&StartAppEntry> = all_filtered
-            .iter()
-            .skip(page_start)
-            .take(page_cap)
-            .copied()
-            .collect();
+        let vis_layout = Self::compute_visible_layout(
+            all_filtered,
+            &config.start_menu.pinned_apps,
+            is_search,
+            scroll_offset,
+        );
 
-        let mut icons: Vec<Option<ID2D1Bitmap>> = Vec::with_capacity(visible.len());
-        for app in &visible {
-            let bmp = icon_cache.get_for_path(&app.lnk_path);
-            let key = app.lnk_path.to_lowercase();
-            icons.push(upload_bitmap(&self.rt, &mut self.bitmaps, &key, &bmp));
+        let mut icons: Vec<Option<ID2D1Bitmap>> = Vec::with_capacity(vis_layout.cells.len());
+        for cell in &vis_layout.cells {
+            if let Some(app) = all_filtered.get(cell.app_index) {
+                let bmp = icon_cache.get_for_path(&app.lnk_path);
+                let key = app.lnk_path.to_lowercase();
+                icons.push(upload_bitmap(&self.rt, &mut self.bitmaps, &key, &bmp));
+            } else {
+                icons.push(None);
+            }
         }
 
         unsafe {
@@ -315,7 +419,7 @@ impl StartMenuSurface {
                 );
             }
 
-            if visible.is_empty() {
+            if vis_layout.cells.is_empty() {
                 if let Some(ref mb) = muted_b {
                     let empty_w: Vec<u16> = "No matching apps".encode_utf16().collect();
                     let er = D2D_RECT_F {
@@ -334,10 +438,26 @@ impl StartMenuSurface {
                     );
                 }
             } else if !is_search {
-                for (i, app) in visible.iter().enumerate() {
-                    let abs_idx = page_start + i;
-                    let cr = Self::grid_cell_rect(i);
-                    if abs_idx == selected_index {
+                if let Some(div_y) = vis_layout.divider_y {
+                    if let Some(ref bb) = border_b {
+                        self.rt.DrawLine(
+                            D2D_POINT_2F { x: 24.0, y: div_y },
+                            D2D_POINT_2F {
+                                x: Self::W_DIP - 24.0,
+                                y: div_y,
+                            },
+                            bb,
+                            1.0,
+                            None,
+                        );
+                    }
+                }
+                for (i, cell) in vis_layout.cells.iter().enumerate() {
+                    let Some(app) = all_filtered.get(cell.app_index) else {
+                        continue;
+                    };
+                    let cr = cell.rect;
+                    if cell.app_index == selected_index {
                         if let Some(ref hb) = hover_b {
                             let hrr = D2D1_ROUNDED_RECT {
                                 rect: cr,
@@ -363,27 +483,9 @@ impl StartMenuSurface {
                             None,
                         );
                     }
-                    let is_pinned = config.start_menu.pinned_apps.iter().any(|p| {
-                        p.eq_ignore_ascii_case(&app.lnk_path) || p.eq_ignore_ascii_case(&app.name)
-                    });
-                    if is_pinned {
-                        if let Some(ref ab) = accent_b {
-                            self.rt.FillEllipse(
-                                &D2D1_ELLIPSE {
-                                    point: D2D_POINT_2F {
-                                        x: cr.right - 9.0,
-                                        y: cr.top + 9.0,
-                                    },
-                                    radiusX: 2.6,
-                                    radiusY: 2.6,
-                                },
-                                ab,
-                            );
-                        }
-                    }
                     if let Some(ref tb) = text_b {
                         let lbl = if app.name.chars().count() > 13 {
-                            format!("{}â€¦", app.name.chars().take(12).collect::<String>())
+                            format!("{}…", app.name.chars().take(12).collect::<String>())
                         } else {
                             app.name.clone()
                         };
@@ -405,10 +507,12 @@ impl StartMenuSurface {
                     }
                 }
             } else {
-                for (i, app) in visible.iter().enumerate() {
-                    let abs_idx = page_start + i;
-                    let rr_box = Self::list_row_rect(i);
-                    if abs_idx == selected_index {
+                for (i, cell) in vis_layout.cells.iter().enumerate() {
+                    let Some(app) = all_filtered.get(cell.app_index) else {
+                        continue;
+                    };
+                    let rr_box = cell.rect;
+                    if cell.app_index == selected_index {
                         if let Some(ref hb) = hover_b {
                             let hrr = D2D1_ROUNDED_RECT {
                                 rect: rr_box,
@@ -433,30 +537,12 @@ impl StartMenuSurface {
                             None,
                         );
                     }
-                    let is_pinned = config.start_menu.pinned_apps.iter().any(|p| {
-                        p.eq_ignore_ascii_case(&app.lnk_path) || p.eq_ignore_ascii_case(&app.name)
-                    });
-                    if is_pinned {
-                        if let Some(ref ab) = accent_b {
-                            self.rt.FillEllipse(
-                                &D2D1_ELLIPSE {
-                                    point: D2D_POINT_2F {
-                                        x: rr_box.right - 12.0,
-                                        y: (rr_box.top + rr_box.bottom) * 0.5,
-                                    },
-                                    radiusX: 2.6,
-                                    radiusY: 2.6,
-                                },
-                                ab,
-                            );
-                        }
-                    }
                     if let Some(ref tb) = text_b {
                         let lw: Vec<u16> = app.name.encode_utf16().collect();
                         let lr = D2D_RECT_F {
                             left: rr_box.left + 44.0,
                             top: rr_box.top,
-                            right: rr_box.right - 10.0,
+                            right: rr_box.right - 12.0,
                             bottom: rr_box.bottom,
                         };
                         self.rt.DrawText(
@@ -471,16 +557,8 @@ impl StartMenuSurface {
                 }
             }
 
-            let total_rows = if is_search {
-                all_filtered.len()
-            } else {
-                all_filtered.len().div_ceil(Self::GRID_COLS)
-            };
-            let visible_rows = if is_search {
-                Self::LIST_MAX
-            } else {
-                Self::GRID_ROWS
-            };
+            let total_rows = vis_layout.total_rows;
+            let visible_rows = vis_layout.visible_rows;
             if total_rows > visible_rows {
                 let track_top = 64.0f32;
                 let track_h = 276.0f32;

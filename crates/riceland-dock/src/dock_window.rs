@@ -20,8 +20,8 @@ use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, ReleaseCapture, SendInput, SetCapture, TrackMouseEvent, UnregisterHotKey,
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_SHIFT,
-    TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_DOWN, VK_ESCAPE, VK_F24, VK_LEFT, VK_LWIN, VK_RETURN,
-    VK_RIGHT, VK_RWIN, VK_SPACE, VK_UP,
+    TME_LEAVE, TRACKMOUSEEVENT, VIRTUAL_KEY, VK_BACK, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_LWIN,
+    VK_RETURN, VK_RIGHT, VK_RWIN, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -54,7 +54,7 @@ use crate::media::{
 use crate::monitors::{enumerate_monitors, MonitorInfo};
 use crate::notifications::{
     clear_all_notifications, dismiss_notification, open_notification_access_settings,
-    open_windows_action_center, start_notification_poller, NotificationState,
+    start_notification_poller, NotificationState,
 };
 use crate::panels_ui::{MediaCardHover, MediaCardSurface, StartMenuSurface};
 use crate::renderer::{
@@ -179,6 +179,7 @@ struct UnifiedCenterPopup {
     audio: AudioState,
     audio_devices: Vec<AudioOutputDevice>,
     audio_picker_open: bool,
+    audio_scroll_offset: usize,
     hover_audio_device: Option<String>,
     dragging_volume: bool,
     hover_tile: Option<String>,
@@ -484,7 +485,7 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             last_h_px: 0,
         });
 
-        let init_unified_layout = compute_unified_layout(&config, &[], false);
+        let init_unified_layout = compute_unified_layout(&config, &[], false, 0);
         let unified_center = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             w!("RicelandUnifiedCenterClass"),
@@ -515,6 +516,7 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             audio: AudioState::default(),
             audio_devices: Vec::new(),
             audio_picker_open: false,
+            audio_scroll_offset: 0,
             hover_audio_device: None,
             dragging_volume: false,
             hover_tile: None,
@@ -733,12 +735,13 @@ unsafe extern "system" fn low_level_keyboard_proc(
                         && WIN_KEY_DOWN.swap(false, Ordering::SeqCst)
                         && !WIN_KEY_USED_COMBO.load(Ordering::SeqCst) =>
                 {
+                    let mask_vk = VIRTUAL_KEY(0xE8);
                     let inputs = [
                         INPUT {
                             r#type: INPUT_KEYBOARD,
                             Anonymous: INPUT_0 {
                                 ki: KEYBDINPUT {
-                                    wVk: VK_F24,
+                                    wVk: mask_vk,
                                     ..Default::default()
                                 },
                             },
@@ -747,7 +750,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
                             r#type: INPUT_KEYBOARD,
                             Anonymous: INPUT_0 {
                                 ki: KEYBDINPUT {
-                                    wVk: VK_F24,
+                                    wVk: mask_vk,
                                     dwFlags: KEYEVENTF_KEYUP,
                                     ..Default::default()
                                 },
@@ -1215,6 +1218,7 @@ impl AppState {
                 uc.hover_tile = None;
                 uc.hover_audio_device = None;
                 uc.audio_picker_open = false;
+                uc.audio_scroll_offset = 0;
                 uc.pending_tiles.clear();
                 uc.pressed_tile = None;
                 uc.scroll_offset = 0;
@@ -1375,17 +1379,13 @@ impl AppState {
             if !filtered.is_empty() && sm.selected_index >= filtered.len() {
                 sm.selected_index = filtered.len() - 1;
             }
-            let total_rows = if is_search {
-                filtered.len()
-            } else {
-                filtered.len().div_ceil(StartMenuSurface::GRID_COLS)
-            };
-            let visible_rows = if is_search {
-                StartMenuSurface::LIST_MAX
-            } else {
-                StartMenuSurface::GRID_ROWS
-            };
-            let max_scroll = total_rows.saturating_sub(visible_rows);
+            let vis = StartMenuSurface::compute_visible_layout(
+                &filtered,
+                &self.config.start_menu.pinned_apps,
+                is_search,
+                sm.scroll_offset,
+            );
+            let max_scroll = vis.total_rows.saturating_sub(vis.visible_rows);
             if sm.scroll_offset > max_scroll {
                 sm.scroll_offset = max_scroll;
             }
@@ -1420,8 +1420,12 @@ impl AppState {
         let dock_y_px = dock.last_y_px;
 
         if let Some(uc) = self.unified_center.as_mut() {
-            let layout =
-                compute_unified_layout(&self.config, &uc.audio_devices, uc.audio_picker_open);
+            let layout = compute_unified_layout(
+                &self.config,
+                &uc.audio_devices,
+                uc.audio_picker_open,
+                uc.audio_scroll_offset,
+            );
             let w_px = (layout.width_dip * scale).round() as i32;
             let h_px = (layout.height_dip * scale).round() as i32;
             let center_x_px = dock_x_px + (anchor_cx_dip * scale).round() as i32;
@@ -1482,7 +1486,7 @@ impl AppState {
             .map(|uc| uc.visible && uc.owner_dock_key == Some(dock_key))
             .unwrap_or(false);
         self.hide_all_popovers();
-        if already {
+        if already || self.config.control_center.layout.enabled_blocks.is_empty() {
             return;
         }
 
@@ -1494,6 +1498,7 @@ impl AppState {
             uc.audio = audio;
             uc.audio_devices = audio_devices;
             uc.audio_picker_open = false;
+            uc.audio_scroll_offset = 0;
             uc.hover_audio_device = None;
             uc.hover_tile = None;
             uc.scroll_offset = 0;
@@ -1517,6 +1522,13 @@ impl AppState {
                 if uc.scroll_offset > max_scroll {
                     uc.scroll_offset = max_scroll;
                 }
+                let max_audio_scroll = uc
+                    .audio_devices
+                    .len()
+                    .saturating_sub(uc.layout.visible_audio_devices);
+                if uc.audio_scroll_offset > max_audio_scroll {
+                    uc.audio_scroll_offset = max_audio_scroll;
+                }
                 let pending_secs: HashMap<String, f32> = uc
                     .pending_tiles
                     .iter()
@@ -1532,6 +1544,8 @@ impl AppState {
                         &self.config,
                         &uc.layout,
                         &uc.audio,
+                        uc.audio_devices.len(),
+                        uc.audio_scroll_offset,
                         &status,
                         uc.hover_tile.as_deref(),
                         uc.hover_audio_device.as_deref(),
@@ -2594,18 +2608,14 @@ unsafe extern "system" fn start_menu_wndproc(
                         let pins = st.config.start_menu.pinned_apps.clone();
                         if let Some(sm) = st.start_menu.as_mut() {
                             let is_search = !sm.query.trim().is_empty();
-                            let count = filter_start_apps(&apps, &sm.query, &pins).len();
-                            let total_rows = if is_search {
-                                count
-                            } else {
-                                count.div_ceil(StartMenuSurface::GRID_COLS)
-                            };
-                            let vis_rows = if is_search {
-                                StartMenuSurface::LIST_MAX
-                            } else {
-                                StartMenuSurface::GRID_ROWS
-                            };
-                            let max_scroll = total_rows.saturating_sub(vis_rows);
+                            let filtered = filter_start_apps(&apps, &sm.query, &pins);
+                            let vis = StartMenuSurface::compute_visible_layout(
+                                &filtered,
+                                &pins,
+                                is_search,
+                                sm.scroll_offset,
+                            );
+                            let max_scroll = vis.total_rows.saturating_sub(vis.visible_rows);
                             if delta < 0 {
                                 sm.scroll_offset = (sm.scroll_offset + 1).min(max_scroll);
                             } else if delta > 0 {
@@ -2723,28 +2733,17 @@ unsafe extern "system" fn start_menu_wndproc(
                             let x = x_px / sm.scale;
                             let y = y_px / sm.scale;
                             let is_search = !sm.query.trim().is_empty();
-                            let page_start = if is_search {
-                                sm.scroll_offset
-                            } else {
-                                sm.scroll_offset * StartMenuSurface::GRID_COLS
-                            };
-                            let page_cap = if is_search {
-                                StartMenuSurface::LIST_MAX
-                            } else {
-                                StartMenuSurface::GRID_MAX
-                            };
-                            let total = filter_start_apps(&apps, &sm.query, &pins).len();
-                            let visible_count = total.saturating_sub(page_start).min(page_cap);
-                            for i in 0..visible_count {
-                                let rect = if is_search {
-                                    StartMenuSurface::list_row_rect(i)
-                                } else {
-                                    StartMenuSurface::grid_cell_rect(i)
-                                };
-                                if rect_contains(&rect, x, y) {
-                                    let abs = page_start + i;
-                                    if sm.selected_index != abs {
-                                        sm.selected_index = abs;
+                            let filtered = filter_start_apps(&apps, &sm.query, &pins);
+                            let vis = StartMenuSurface::compute_visible_layout(
+                                &filtered,
+                                &pins,
+                                is_search,
+                                sm.scroll_offset,
+                            );
+                            for cell in &vis.cells {
+                                if rect_contains(&cell.rect, x, y) {
+                                    if sm.selected_index != cell.app_index {
+                                        sm.selected_index = cell.app_index;
                                         dirty = true;
                                     }
                                     break;
@@ -2785,27 +2784,18 @@ unsafe extern "system" fn start_menu_wndproc(
                             let x = x_px / sm.scale;
                             let y = y_px / sm.scale;
                             let is_search = !sm.query.trim().is_empty();
-                            let page_start = if is_search {
-                                sm.scroll_offset
-                            } else {
-                                sm.scroll_offset * StartMenuSurface::GRID_COLS
-                            };
-                            let page_cap = if is_search {
-                                StartMenuSurface::LIST_MAX
-                            } else {
-                                StartMenuSurface::GRID_MAX
-                            };
                             let filtered = filter_start_apps(&apps, &sm.query, &pins);
-                            for (i, app) in
-                                filtered.iter().skip(page_start).take(page_cap).enumerate()
-                            {
-                                let rect = if is_search {
-                                    StartMenuSurface::list_row_rect(i)
-                                } else {
-                                    StartMenuSurface::grid_cell_rect(i)
-                                };
-                                if rect_contains(&rect, x, y) {
-                                    launch = Some((*app).clone());
+                            let vis = StartMenuSurface::compute_visible_layout(
+                                &filtered,
+                                &pins,
+                                is_search,
+                                sm.scroll_offset,
+                            );
+                            for cell in &vis.cells {
+                                if rect_contains(&cell.rect, x, y) {
+                                    if let Some(app) = filtered.get(cell.app_index) {
+                                        launch = Some((*app).clone());
+                                    }
                                     break;
                                 }
                             }
@@ -2855,31 +2845,19 @@ unsafe extern "system" fn start_menu_wndproc(
                             let x = x_px / sm.scale;
                             let y = y_px / sm.scale;
                             let is_search = !sm.query.trim().is_empty();
-                            let page_start = if is_search {
-                                sm.scroll_offset
-                            } else {
-                                sm.scroll_offset * StartMenuSurface::GRID_COLS
-                            };
-                            let page_cap = if is_search {
-                                StartMenuSurface::LIST_MAX
-                            } else {
-                                StartMenuSurface::GRID_MAX
-                            };
                             let filtered = filter_start_apps(&apps, &sm.query, &pins);
-                            for (i, app) in
-                                filtered.iter().skip(page_start).take(page_cap).enumerate()
-                            {
-                                let rect = if is_search {
-                                    StartMenuSurface::list_row_rect(i)
-                                } else {
-                                    StartMenuSurface::grid_cell_rect(i)
-                                };
-                                if rect_contains(&rect, x, y) {
-                                    let is_pinned = pins.iter().any(|p| {
-                                        p.eq_ignore_ascii_case(&app.lnk_path)
-                                            || p.eq_ignore_ascii_case(&app.name)
-                                    });
-                                    hit_app = Some(((*app).clone(), is_pinned));
+                            let vis = StartMenuSurface::compute_visible_layout(
+                                &filtered,
+                                &pins,
+                                is_search,
+                                sm.scroll_offset,
+                            );
+                            for cell in &vis.cells {
+                                if rect_contains(&cell.rect, x, y) {
+                                    if let Some(app) = filtered.get(cell.app_index) {
+                                        let is_pinned = StartMenuSurface::is_app_pinned(app, &pins);
+                                        hit_app = Some(((*app).clone(), is_pinned));
+                                    }
                                     break;
                                 }
                             }
@@ -2980,10 +2958,12 @@ unsafe extern "system" fn start_menu_wndproc(
                         });
                     }
                 }
+                let _ = SetForegroundWindow(hwnd);
                 APP_STATE.with(|s| {
                     if let Ok(mut b) = s.try_borrow_mut() {
                         if let Some(st) = b.as_mut() {
                             st.menu_open = false;
+                            st.redraw_start_menu();
                         }
                     }
                 });
@@ -3029,17 +3009,58 @@ unsafe extern "system" fn unified_center_wndproc(
                 if let Ok(mut b) = s.try_borrow_mut() {
                     if let Some(st) = b.as_mut() {
                         let total = st.current_notifs().items.len();
+                        let cfg = st.config.clone();
                         if let Some(uc) = st.unified_center.as_mut() {
                             let x_dip = rel_x_px / uc.scale;
                             let y_dip = rel_y_px / uc.scale;
-                            let max_scroll = total.saturating_sub(uc.layout.visible_notif_cards);
-                            if rect_contains(&uc.layout.notifications_rect, x_dip, y_dip) {
+                            if uc.audio_picker_open
+                                && uc
+                                    .layout
+                                    .audio_list_area
+                                    .is_some_and(|ar| rect_contains(&ar, x_dip, y_dip))
+                            {
+                                let max_audio_scroll = uc
+                                    .audio_devices
+                                    .len()
+                                    .saturating_sub(uc.layout.visible_audio_devices);
+                                if delta < 0 {
+                                    uc.audio_scroll_offset =
+                                        (uc.audio_scroll_offset + 1).min(max_audio_scroll);
+                                } else if delta > 0 {
+                                    uc.audio_scroll_offset =
+                                        uc.audio_scroll_offset.saturating_sub(1);
+                                }
+                                uc.layout = compute_unified_layout(
+                                    &cfg,
+                                    &uc.audio_devices,
+                                    uc.audio_picker_open,
+                                    uc.audio_scroll_offset,
+                                );
+                            } else if uc
+                                .layout
+                                .notifications_rect
+                                .is_some_and(|nr| rect_contains(&nr, x_dip, y_dip))
+                            {
+                                let max_scroll =
+                                    total.saturating_sub(uc.layout.visible_notif_cards);
                                 if delta < 0 {
                                     uc.scroll_offset = (uc.scroll_offset + 1).min(max_scroll);
                                 } else if delta > 0 {
                                     uc.scroll_offset = uc.scroll_offset.saturating_sub(1);
                                 }
-                            } else if rect_contains(&uc.layout.controls_rect, x_dip, y_dip) {
+                            } else if uc.audio_picker_open {
+                                if uc
+                                    .layout
+                                    .volume_row_rect
+                                    .is_some_and(|vr| rect_contains(&vr, x_dip, y_dip))
+                                {
+                                    do_vol = true;
+                                }
+                            } else if uc
+                                .layout
+                                .controls_rect
+                                .is_some_and(|cr| rect_contains(&cr, x_dip, y_dip))
+                            {
                                 do_vol = true;
                             }
                         }
@@ -3075,13 +3096,15 @@ unsafe extern "system" fn unified_center_wndproc(
                         if let Some(uc) = st.unified_center.as_mut() {
                             let x = x_px / uc.scale;
                             let y = y_px / uc.scale;
-                            let sr = uc.layout.volume_track_rect;
-                            if rect_contains(&sr, x, y) {
-                                uc.dragging_volume = true;
-                                let _ = SetCapture(hwnd);
-                                let frac = ((x - sr.left) / (sr.right - sr.left)).clamp(0.0, 1.0);
-                                uc.audio = set_master_volume(frac);
-                                dirty = true;
+                            if let Some(sr) = uc.layout.volume_track_rect {
+                                if rect_contains(&sr, x, y) {
+                                    uc.dragging_volume = true;
+                                    let _ = SetCapture(hwnd);
+                                    let frac =
+                                        ((x - sr.left) / (sr.right - sr.left)).clamp(0.0, 1.0);
+                                    uc.audio = set_master_volume(frac);
+                                    dirty = true;
+                                }
                             }
                         }
                         if dirty {
@@ -3103,10 +3126,12 @@ unsafe extern "system" fn unified_center_wndproc(
                             let x = x_px / uc.scale;
                             let y = y_px / uc.scale;
                             if uc.dragging_volume {
-                                let sr = uc.layout.volume_track_rect;
-                                let frac = ((x - sr.left) / (sr.right - sr.left)).clamp(0.0, 1.0);
-                                uc.audio = set_master_volume(frac);
-                                dirty = true;
+                                if let Some(sr) = uc.layout.volume_track_rect {
+                                    let frac =
+                                        ((x - sr.left) / (sr.right - sr.left)).clamp(0.0, 1.0);
+                                    uc.audio = set_master_volume(frac);
+                                    dirty = true;
+                                }
                             } else if uc.audio_picker_open {
                                 let mut hd = None;
                                 for (id, _, _, rect) in &uc.layout.audio_device_rects {
@@ -3155,7 +3180,6 @@ unsafe extern "system" fn unified_center_wndproc(
                     Arc<Mutex<SystemControlStatus>>,
                 ),
                 ClearAll(Arc<Mutex<NotificationState>>),
-                OpenActionCenter,
                 OpenAccessSettings,
                 Dismiss(u32, Arc<Mutex<NotificationState>>),
             }
@@ -3178,34 +3202,72 @@ unsafe extern "system" fn unified_center_wndproc(
                             }
                             let x = x_px / uc.scale;
                             let y = y_px / uc.scale;
-                            if rect_contains(&uc.layout.mute_rect, x, y) {
+                            if uc
+                                .layout
+                                .mute_rect
+                                .is_some_and(|r| rect_contains(&r, x, y))
+                            {
                                 uc.audio = toggle_mute();
                                 action = UnifiedClick::Redraw;
-                            } else if rect_contains(&uc.layout.audio_picker_btn_rect, x, y) {
+                            } else if uc
+                                .layout
+                                .audio_picker_btn_rect
+                                .is_some_and(|r| rect_contains(&r, x, y))
+                            {
                                 uc.audio_picker_open = !uc.audio_picker_open;
+                                uc.audio_scroll_offset = 0;
                                 if uc.audio_picker_open {
                                     uc.audio_devices = list_audio_output_devices();
                                 }
                                 uc.hover_audio_device = None;
                                 owner_key_for_resize = uc.owner_dock_key;
                                 action = UnifiedClick::ToggleAudioPicker;
-                            } else if rect_contains(&uc.layout.clear_or_action_rect, x, y) {
-                                action = if ns.access_allowed && !ns.items.is_empty() {
-                                    UnifiedClick::ClearAll(notif_arc.clone())
-                                } else {
-                                    UnifiedClick::OpenActionCenter
-                                };
-                            } else if rect_contains(&uc.layout.cal_prev_rect, x, y) {
+                            } else if uc
+                                .layout
+                                .silent_btn_rect
+                                .is_some_and(|r| rect_contains(&r, x, y))
+                            {
+                                uc.pending_tiles.insert("focus".into(), Instant::now());
+                                start_anim = true;
+                                action = UnifiedClick::Tile(
+                                    "focus".into(),
+                                    custom_toggles.clone(),
+                                    status_arc.clone(),
+                                );
+                            } else if ns.access_allowed
+                                && !ns.items.is_empty()
+                                && uc
+                                    .layout
+                                    .clear_all_rect
+                                    .is_some_and(|r| rect_contains(&r, x, y))
+                            {
+                                action = UnifiedClick::ClearAll(notif_arc.clone());
+                            } else if uc
+                                .layout
+                                .cal_prev_rect
+                                .is_some_and(|r| rect_contains(&r, x, y))
+                            {
                                 uc.month_offset -= 1;
                                 action = UnifiedClick::Redraw;
-                            } else if rect_contains(&uc.layout.cal_next_rect, x, y) {
+                            } else if uc
+                                .layout
+                                .cal_next_rect
+                                .is_some_and(|r| rect_contains(&r, x, y))
+                            {
                                 uc.month_offset += 1;
                                 action = UnifiedClick::Redraw;
-                            } else if rect_contains(&uc.layout.cal_header_rect, x, y) {
+                            } else if uc
+                                .layout
+                                .cal_header_rect
+                                .is_some_and(|r| rect_contains(&r, x, y))
+                            {
                                 uc.month_offset = 0;
                                 action = UnifiedClick::Redraw;
                             } else if !ns.access_allowed
-                                && rect_contains(&uc.layout.grant_access_rect, x, y)
+                                && uc
+                                    .layout
+                                    .grant_access_rect
+                                    .is_some_and(|r| rect_contains(&r, x, y))
                             {
                                 action = UnifiedClick::OpenAccessSettings;
                             } else if uc.audio_picker_open {
@@ -3274,6 +3336,7 @@ unsafe extern "system" fn unified_center_wndproc(
                                     uc.audio = read_audio_state();
                                     uc.audio_devices = list_audio_output_devices();
                                     uc.audio_picker_open = false;
+                                    uc.audio_scroll_offset = 0;
                                     uc.hover_audio_device = None;
                                 }
                                 if let Some(k) = owner_key_for_resize {
@@ -3281,7 +3344,7 @@ unsafe extern "system" fn unified_center_wndproc(
                                 }
                                 st.redraw_unified_center();
                             }
-                            UnifiedClick::OpenAccessSettings | UnifiedClick::OpenActionCenter => {
+                            UnifiedClick::OpenAccessSettings => {
                                 st.hide_unified_center();
                             }
                             _ => {}
@@ -3306,7 +3369,6 @@ unsafe extern "system" fn unified_center_wndproc(
                 UnifiedClick::ClearAll(arc) => clear_all_notifications(arc),
                 UnifiedClick::Dismiss(id, arc) => dismiss_notification(id, arc),
                 UnifiedClick::OpenAccessSettings => open_notification_access_settings(),
-                UnifiedClick::OpenActionCenter => open_windows_action_center(),
                 UnifiedClick::Redraw
                 | UnifiedClick::ToggleAudioPicker
                 | UnifiedClick::SelectAudioDevice(_)
@@ -4136,7 +4198,11 @@ unsafe extern "system" fn dock_wndproc(
                                     start_anim = true;
                                 }
 
-                                if rect_contains(&dock.layout.start_rect, x_dip, y_dip) {
+                                if dock
+                                    .layout
+                                    .start_rect
+                                    .is_some_and(|sr| rect_contains(&sr, x_dip, y_dip))
+                                {
                                     new_widget = HoverWidget::Start;
                                 } else if let Some(ref m) = dock.layout.media {
                                     if rect_contains(&m.prev, x_dip, y_dip) {
@@ -4277,7 +4343,11 @@ unsafe extern "system" fn dock_wndproc(
                             let y_dip =
                                 (y_px - dock.visible_client_rect.top as f32) / dock.monitor.scale;
 
-                            if rect_contains(&dock.layout.start_rect, x_dip, y_dip) {
+                            if dock
+                                .layout
+                                .start_rect
+                                .is_some_and(|sr| rect_contains(&sr, x_dip, y_dip))
+                            {
                                 res = ClickResult::StartMenu;
                             } else if let Some(ref m) = dock.layout.media {
                                 if rect_contains(&m.prev, x_dip, y_dip) {

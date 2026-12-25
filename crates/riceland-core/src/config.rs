@@ -77,6 +77,8 @@ pub struct LayoutConfig {
     #[serde(default = "default_corner_radius")]
     pub corner_radius: f32,
     #[serde(default = "default_true")]
+    pub show_start: bool,
+    #[serde(default = "default_true")]
     pub show_media: bool,
     #[serde(default = "default_true")]
     pub show_visualizer: bool,
@@ -139,6 +141,7 @@ impl Default for LayoutConfig {
             icon_spacing: default_icon_spacing(),
             padding_x: default_padding_x(),
             corner_radius: default_corner_radius(),
+            show_start: true,
             show_media: true,
             show_visualizer: true,
             hide_dock_in_fullscreen: true,
@@ -295,6 +298,8 @@ pub enum PanelLayoutMode {
 pub struct ControlCenterLayoutConfig {
     #[serde(default = "default_panel_layout_mode")]
     pub mode: PanelLayoutMode,
+    #[serde(default = "default_enabled_blocks")]
+    pub enabled_blocks: Vec<PanelBlock>,
     #[serde(default = "default_stack_order")]
     pub stack_order: Vec<PanelBlock>,
     #[serde(default = "default_grid_left")]
@@ -305,6 +310,14 @@ pub struct ControlCenterLayoutConfig {
 
 fn default_panel_layout_mode() -> PanelLayoutMode {
     PanelLayoutMode::Grid2x2
+}
+
+fn default_enabled_blocks() -> Vec<PanelBlock> {
+    vec![
+        PanelBlock::Controls,
+        PanelBlock::Notifications,
+        PanelBlock::Calendar,
+    ]
 }
 
 fn default_stack_order() -> Vec<PanelBlock> {
@@ -327,6 +340,7 @@ impl Default for ControlCenterLayoutConfig {
     fn default() -> Self {
         Self {
             mode: default_panel_layout_mode(),
+            enabled_blocks: default_enabled_blocks(),
             stack_order: default_stack_order(),
             grid_left: default_grid_left(),
             grid_right: default_grid_right(),
@@ -335,18 +349,18 @@ impl Default for ControlCenterLayoutConfig {
 }
 
 impl ControlCenterLayoutConfig {
+    pub fn is_enabled(&self, block: PanelBlock) -> bool {
+        self.enabled_blocks.contains(&block)
+    }
+
     pub fn normalized_stack(&self) -> Vec<PanelBlock> {
         let mut out = Vec::with_capacity(3);
         for &b in &self.stack_order {
-            if !out.contains(&b) {
+            if self.is_enabled(b) && !out.contains(&b) {
                 out.push(b);
             }
         }
-        for b in [
-            PanelBlock::Calendar,
-            PanelBlock::Notifications,
-            PanelBlock::Controls,
-        ] {
+        for &b in &self.enabled_blocks {
             if !out.contains(&b) {
                 out.push(b);
             }
@@ -358,20 +372,16 @@ impl ControlCenterLayoutConfig {
         let mut left = Vec::new();
         let mut right = Vec::new();
         for &b in &self.grid_left {
-            if !left.contains(&b) && left.len() < 2 {
+            if self.is_enabled(b) && !left.contains(&b) && left.len() < 2 {
                 left.push(b);
             }
         }
         for &b in &self.grid_right {
-            if !left.contains(&b) && !right.contains(&b) && right.len() < 2 {
+            if self.is_enabled(b) && !left.contains(&b) && !right.contains(&b) && right.len() < 2 {
                 right.push(b);
             }
         }
-        for b in [
-            PanelBlock::Calendar,
-            PanelBlock::Controls,
-            PanelBlock::Notifications,
-        ] {
+        for &b in &self.enabled_blocks {
             if !left.contains(&b) && !right.contains(&b) {
                 if left.len() < 2 {
                     left.push(b);

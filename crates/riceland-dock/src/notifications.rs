@@ -3,10 +3,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_LWIN,
-    VK_N,
-};
 use windows::UI::Notifications::Management::{
     UserNotificationListener, UserNotificationListenerAccessStatus,
 };
@@ -212,37 +208,4 @@ pub fn clear_all_notifications(shared: Arc<Mutex<NotificationState>>) {
 
 pub fn open_notification_access_settings() {
     launch_app("ms-settings:privacy-notifications", "");
-}
-
-pub fn open_windows_action_center() {
-    std::thread::spawn(|| {
-        let keys: [VIRTUAL_KEY; 2] = [VK_LWIN, VK_N];
-        let mut inputs = Vec::with_capacity(4);
-        for &vk in &keys {
-            inputs.push(INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: vk,
-                        ..Default::default()
-                    },
-                },
-            });
-        }
-        for &vk in keys.iter().rev() {
-            inputs.push(INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: vk,
-                        dwFlags: KEYEVENTF_KEYUP,
-                        ..Default::default()
-                    },
-                },
-            });
-        }
-        unsafe {
-            let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
-        }
-    });
 }

@@ -1,13 +1,20 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  ArrowDown,
-  ArrowLeftRight,
-  ArrowUp,
+  Activity,
+  AudioLines,
+  Bell,
+  Calendar,
   Check,
+  ChevronUp,
+  Clock,
+  GripVertical,
+  LayoutGrid,
+  Music,
   Plus,
   RefreshCw,
-  Trash2,
+  SlidersHorizontal,
+  X,
 } from "lucide-react";
 import type {
   Alignment,
@@ -26,6 +33,25 @@ const BLOCK_META: Record<PanelBlock, { title: string; sub: string }> = {
   notifications: { title: "Notifications", sub: "Live alerts, dismiss & clear all" },
   calendar: { title: "Calendar", sub: "Month grid & quick navigation" },
 };
+
+const ALL_BLOCKS: PanelBlock[] = ["controls", "notifications", "calendar"];
+
+type DockModuleKey =
+  | "show_start"
+  | "show_media"
+  | "show_visualizer"
+  | "show_usage"
+  | "show_tray_button"
+  | "show_clock";
+
+const DOCK_MODULES: { key: DockModuleKey; label: string; group: "top" | "left" | "right" }[] = [
+  { key: "show_visualizer", label: "Audio Wave Bars", group: "top" },
+  { key: "show_start", label: "Start", group: "left" },
+  { key: "show_media", label: "Music", group: "left" },
+  { key: "show_usage", label: "AI Usage", group: "right" },
+  { key: "show_tray_button", label: "Tray", group: "right" },
+  { key: "show_clock", label: "Clock", group: "right" },
+];
 
 const BUILTIN_TILES: { id: string; label: string; desc: string }[] = [
   { id: "wifi", label: "Wi-Fi", desc: "Live status & native radio toggle" },
@@ -74,6 +100,11 @@ export default function App() {
   const [customLabel, setCustomLabel] = useState("");
   const [customCmd, setCustomCmd] = useState("");
   const [customArgs, setCustomArgs] = useState("");
+
+  const [dragBlock, setDragBlock] = useState<PanelBlock | null>(null);
+  const [dragOverZone, setDragOverZone] = useState<string | null>(null);
+  const [dragTileId, setDragTileId] = useState<string | null>(null);
+  const [dragPinId, setDragPinId] = useState<string | null>(null);
 
   async function loadSnapshot() {
     const data = await invoke<SystemSnapshot>("get_snapshot");
@@ -218,84 +249,122 @@ export default function App() {
     setNewArgs("");
   };
 
-  const setPanelMode = (mode: PanelLayoutMode) => {
-    persist({
-      ...config,
-      control_center: {
-        ...config.control_center,
-        layout: { ...config.control_center.layout, mode },
-      },
-    });
-  };
+  const enabledBlocks = config.control_center.layout.enabled_blocks ?? ALL_BLOCKS;
 
-  const moveStackBlock = (idx: number, delta: -1 | 1) => {
-    const order = [...config.control_center.layout.stack_order];
-    const target = idx + delta;
-    if (target < 0 || target >= order.length) return;
-    [order[idx], order[target]] = [order[target], order[idx]];
-    persist({
-      ...config,
-      control_center: {
-        ...config.control_center,
-        layout: { ...config.control_center.layout, stack_order: order },
-      },
-    });
-  };
-
-  const swapGridColumn = (block: PanelBlock) => {
-    const left = [...config.control_center.layout.grid_left];
-    const right = [...config.control_center.layout.grid_right];
-    const inLeft = left.includes(block);
-    if (inLeft) {
-      if (left.length <= 1) return;
-      const nextLeft = left.filter((b) => b !== block);
-      const nextRight = [...right, block];
-      persist({
-        ...config,
-        control_center: {
-          ...config.control_center,
-          layout: {
-            ...config.control_center.layout,
-            grid_left: nextLeft,
-            grid_right: nextRight,
-          },
-        },
-      });
-    } else {
-      if (right.length <= 1) return;
-      const nextRight = right.filter((b) => b !== block);
-      const nextLeft = [...left, block];
-      persist({
-        ...config,
-        control_center: {
-          ...config.control_center,
-          layout: {
-            ...config.control_center.layout,
-            grid_left: nextLeft,
-            grid_right: nextRight,
-          },
-        },
-      });
+  const getVisualColumns = (): { left: PanelBlock[]; right: PanelBlock[] } => {
+    const enabledSet = new Set(enabledBlocks);
+    if (config.control_center.layout.mode === "stack") {
+      const ordered = [
+        ...config.control_center.layout.stack_order.filter((b) => enabledSet.has(b)),
+        ...enabledBlocks.filter(
+          (b) => !config.control_center.layout.stack_order.includes(b)
+        ),
+      ];
+      return { left: ordered, right: [] };
     }
+    const left = config.control_center.layout.grid_left.filter((b) =>
+      enabledSet.has(b)
+    );
+    const right = config.control_center.layout.grid_right.filter(
+      (b) => enabledSet.has(b) && !left.includes(b)
+    );
+    for (const b of enabledBlocks) {
+      if (!left.includes(b) && !right.includes(b)) {
+        if (left.length < 2) left.push(b);
+        else right.push(b);
+      }
+    }
+    return { left, right };
   };
 
-  const flipGridOrder = (side: "left" | "right") => {
-    const col =
-      side === "left"
-        ? [...config.control_center.layout.grid_left]
-        : [...config.control_center.layout.grid_right];
-    if (col.length < 2) return;
-    col.reverse();
+  const commitColumns = (left: PanelBlock[], right: PanelBlock[], nextEnabled: PanelBlock[]) => {
+    const cleanLeft = left.filter((b) => nextEnabled.includes(b));
+    const cleanRight = right.filter(
+      (b) => nextEnabled.includes(b) && !cleanLeft.includes(b)
+    );
+    const mode: PanelLayoutMode =
+      cleanLeft.length > 0 && cleanRight.length > 0 ? "grid2x2" : "stack";
+    const stackOrder = [...cleanLeft, ...cleanRight];
     persist({
       ...config,
       control_center: {
         ...config.control_center,
         layout: {
-          ...config.control_center.layout,
-          ...(side === "left" ? { grid_left: col } : { grid_right: col }),
+          mode,
+          enabled_blocks: nextEnabled,
+          stack_order: stackOrder,
+          grid_left: cleanLeft,
+          grid_right: cleanRight,
         },
       },
     });
+  };
+
+  const disableBlock = (block: PanelBlock) => {
+    const { left, right } = getVisualColumns();
+    const nextEnabled = enabledBlocks.filter((b) => b !== block);
+    commitColumns(
+      left.filter((b) => b !== block),
+      right.filter((b) => b !== block),
+      nextEnabled
+    );
+  };
+
+  const enableBlock = (block: PanelBlock, targetSide: "left" | "right" = "right") => {
+    if (enabledBlocks.includes(block)) return;
+    const { left, right } = getVisualColumns();
+    const nextEnabled = [...enabledBlocks, block];
+    if (targetSide === "left" && left.length < 2) {
+      commitColumns([...left, block], right, nextEnabled);
+    } else if (right.length < 2) {
+      commitColumns(left, [...right, block], nextEnabled);
+    } else {
+      commitColumns([...left, block], right, nextEnabled);
+    }
+  };
+
+  const dropBlockIntoColumn = (
+    block: PanelBlock,
+    side: "left" | "right",
+    beforeBlock?: PanelBlock
+  ) => {
+    const { left, right } = getVisualColumns();
+    const nextEnabled = enabledBlocks.includes(block)
+      ? enabledBlocks
+      : [...enabledBlocks, block];
+
+    let nextLeft = left.filter((b) => b !== block);
+    let nextRight = right.filter((b) => b !== block);
+
+    const insertInto = (arr: PanelBlock[]) => {
+      if (beforeBlock && arr.includes(beforeBlock)) {
+        const idx = arr.indexOf(beforeBlock);
+        arr.splice(idx, 0, block);
+      } else {
+        arr.push(block);
+      }
+    };
+
+    if (side === "left") {
+      insertInto(nextLeft);
+      if (nextRight.length > 0 && nextLeft.length > 2) {
+        const overflow = nextLeft.pop();
+        if (overflow) nextRight.unshift(overflow);
+      }
+    } else {
+      insertInto(nextRight);
+      if (nextLeft.length > 0 && nextRight.length > 2) {
+        const overflow = nextRight.pop();
+        if (overflow) nextLeft.unshift(overflow);
+      }
+    }
+
+    if (nextLeft.length === 0 && nextRight.length > 0) {
+      nextLeft = nextRight;
+      nextRight = [];
+    }
+
+    commitColumns(nextLeft, nextRight, nextEnabled);
   };
 
   const toggleBuiltinTile = (id: string) => {
@@ -309,15 +378,46 @@ export default function App() {
     });
   };
 
-  const moveBuiltinTile = (id: string, delta: -1 | 1) => {
+  const reorderTile = (fromId: string, toId: string) => {
+    if (fromId === toId) return;
     const cur = [...config.control_center.enabled_tiles];
-    const idx = cur.indexOf(id);
-    const target = idx + delta;
-    if (idx < 0 || target < 0 || target >= cur.length) return;
-    [cur[idx], cur[target]] = [cur[target], cur[idx]];
+    const fromIdx = cur.indexOf(fromId);
+    const toIdx = cur.indexOf(toId);
+    if (fromIdx < 0) {
+      if (BUILTIN_TILES.some((t) => t.id === fromId)) {
+        const insertAt = toIdx >= 0 ? toIdx : cur.length;
+        cur.splice(insertAt, 0, fromId);
+        persist({
+          ...config,
+          control_center: { ...config.control_center, enabled_tiles: cur },
+        });
+      }
+      return;
+    }
+    if (toIdx < 0) return;
+    cur.splice(fromIdx, 1);
+    cur.splice(toIdx, 0, fromId);
     persist({
       ...config,
       control_center: { ...config.control_center, enabled_tiles: cur },
+    });
+  };
+
+  const reorderPinnedApp = (fromId: string, toId: string) => {
+    if (fromId === toId) return;
+    const cur = [...config.pinned_apps];
+    const fromIdx = cur.findIndex((p) => p.id === fromId);
+    const toIdx = cur.findIndex((p) => p.id === toId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const [moved] = cur.splice(fromIdx, 1);
+    cur.splice(toIdx, 0, moved);
+    persist({ ...config, pinned_apps: cur });
+  };
+
+  const setDockModule = (key: DockModuleKey, value: boolean) => {
+    persist({
+      ...config,
+      layout: { ...config.layout, [key]: value },
     });
   };
 
@@ -596,74 +696,112 @@ export default function App() {
                 </Row>
               </Section>
 
-              <Section title="Bar Modules">
-                <Row
-                  label="Music widget in dock"
-                  desc="Cover-backed inline playback controls (right-click pill for full Music Card)."
-                >
-                  <Toggle
-                    checked={config.layout.show_media}
-                    onChange={(v) =>
-                      persist({
-                        ...config,
-                        layout: { ...config.layout, show_media: v },
-                      })
-                    }
-                  />
-                </Row>
-                <Row
-                  label="Audio wave bars"
-                  desc="Live sound wave equalizer bars above the dock reacting to system audio."
-                >
-                  <Toggle
-                    checked={config.layout.show_visualizer}
-                    onChange={(v) =>
-                      persist({
-                        ...config,
-                        layout: { ...config.layout, show_visualizer: v },
-                      })
-                    }
-                  />
-                </Row>
-                <Row
-                  label="AI usage limits (5h / 7d)"
-                  desc="Shows 5-hour and weekly usage for running Claude, Antigravity, or Codex."
-                >
-                  <Toggle
-                    checked={config.layout.show_usage}
-                    onChange={(v) =>
-                      persist({
-                        ...config,
-                        layout: { ...config.layout, show_usage: v },
-                      })
-                    }
-                  />
-                </Row>
-                <Row
-                  label="System tray button (⌃)"
-                  desc="Opens your Windows system tray icons on click."
-                >
-                  <Toggle
-                    checked={config.layout.show_tray_button}
-                    onChange={(v) =>
-                      persist({
-                        ...config,
-                        layout: { ...config.layout, show_tray_button: v },
-                      })
-                    }
-                  />
-                </Row>
-                <Row label="Clock" desc="Shows current time on the right side of the bar.">
-                  <Toggle
-                    checked={config.layout.show_clock}
-                    onChange={(v) =>
-                      persist({
-                        ...config,
-                        layout: { ...config.layout, show_clock: v },
-                      })
-                    }
-                  />
-                </Row>
+              <Section title="Interactive Dock Builder">
+                <p className="text-[11px] text-zinc-500">
+                  Click × on any module directly in the preview to hide it from
+                  your dock, or restore hidden modules below.
+                </p>
+
+                <div className="flex flex-col items-center gap-2 rounded-lg border border-[#2c2c31] bg-[#121215] px-4 py-5">
+                  {config.layout.show_visualizer && (
+                    <div className="group flex items-center gap-2 rounded-full border border-[#323238] bg-[#1d1d22] px-3 py-1 text-[11px] text-zinc-300">
+                      <AudioLines className="h-3.5 w-3.5 text-zinc-400" />
+                      <span>Audio Wave Bars</span>
+                      <button
+                        onClick={() => setDockModule("show_visualizer", false)}
+                        className="rounded-full p-0.5 text-zinc-500 hover:bg-zinc-700/60 hover:text-zinc-100"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  )}
+
+                  <div
+                    className="flex flex-wrap items-center justify-center gap-1.5 rounded-xl border px-3 py-2 shadow-lg"
+                    style={{
+                      background: toRgb6(config.appearance.background_color),
+                      borderColor: toRgb6(config.appearance.border_color),
+                    }}
+                  >
+                    {config.layout.show_start && (
+                      <DockModuleChip
+                        icon={<LayoutGrid className="h-3.5 w-3.5" />}
+                        label="Start"
+                        surface={toRgb6(config.appearance.surface_color)}
+                        onRemove={() => setDockModule("show_start", false)}
+                      />
+                    )}
+                    {config.layout.show_media && (
+                      <DockModuleChip
+                        icon={<Music className="h-3.5 w-3.5" />}
+                        label="Music"
+                        surface={toRgb6(config.appearance.surface_color)}
+                        onRemove={() => setDockModule("show_media", false)}
+                      />
+                    )}
+
+                    {(config.layout.show_start || config.layout.show_media) && (
+                      <span className="mx-0.5 h-5 w-px bg-white/10" />
+                    )}
+
+                    <div className="flex items-center gap-1 px-1.5 py-1 text-[11px] text-zinc-400">
+                      <span className="h-5 w-5 rounded bg-white/10" />
+                      <span className="h-5 w-5 rounded bg-white/10" />
+                      <span className="h-5 w-5 rounded bg-white/10" />
+                    </div>
+
+                    {(config.layout.show_usage ||
+                      config.layout.show_tray_button ||
+                      config.layout.show_clock) && (
+                      <span className="mx-0.5 h-5 w-px bg-white/10" />
+                    )}
+
+                    {config.layout.show_usage && (
+                      <DockModuleChip
+                        icon={<Activity className="h-3.5 w-3.5" />}
+                        label="AI Usage"
+                        surface={toRgb6(config.appearance.surface_color)}
+                        onRemove={() => setDockModule("show_usage", false)}
+                      />
+                    )}
+                    {config.layout.show_tray_button && (
+                      <DockModuleChip
+                        icon={<ChevronUp className="h-3.5 w-3.5" />}
+                        label="Tray"
+                        surface={toRgb6(config.appearance.surface_color)}
+                        onRemove={() => setDockModule("show_tray_button", false)}
+                      />
+                    )}
+                    {config.layout.show_clock && (
+                      <DockModuleChip
+                        icon={<Clock className="h-3.5 w-3.5" />}
+                        label="Clock"
+                        surface={toRgb6(config.appearance.surface_color)}
+                        onRemove={() => setDockModule("show_clock", false)}
+                      />
+                    )}
+                  </div>
+                </div>
+
+                {DOCK_MODULES.some((m) => !config.layout[m.key]) && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <span className="mr-1 text-[11px] text-zinc-500">
+                      Hidden:
+                    </span>
+                    {DOCK_MODULES.filter((m) => !config.layout[m.key]).map(
+                      (m) => (
+                        <button
+                          key={m.key}
+                          onClick={() => setDockModule(m.key, true)}
+                          className="flex items-center gap-1 rounded-md border border-dashed border-[#383842] bg-[#1a1a1f] px-2.5 py-1 text-[11px] text-zinc-300 hover:border-zinc-500 hover:bg-[#24242b]"
+                        >
+                          <Plus className="h-3 w-3" />
+                          <span>{m.label}</span>
+                        </button>
+                      )
+                    )}
+                  </div>
+                )}
               </Section>
 
               <Section title="Updates">
@@ -678,7 +816,7 @@ export default function App() {
                 </Row>
                 <div className="flex items-center justify-between pt-1">
                   <div className="text-xs text-zinc-400">
-                    {updateMsg ?? "Current version: v0.2.0"}
+                    {updateMsg ?? "Current version: v0.2.1"}
                   </div>
                   <div className="flex items-center gap-2">
                     {updateInfo?.update_available && (
@@ -716,265 +854,282 @@ export default function App() {
             </div>
           )}
 
-          {tab === "control_center" && (
-            <div className="max-w-xl space-y-6">
-              <Section title="Panel Block Layout">
-                <div className="flex gap-2">
-                  {(
-                    [
-                      ["grid2x2", "2 × 2 Grid (Stretched Side)"],
-                      ["stack", "1 × 3 Vertical Stack"],
-                    ] as [PanelLayoutMode, string][]
-                  ).map(([mode, label]) => (
-                    <button
-                      key={mode}
-                      onClick={() => setPanelMode(mode)}
-                      className={`flex-1 rounded-md border px-3 py-2 text-xs font-medium transition ${
-                        config.control_center.layout.mode === mode
-                          ? "border-zinc-300 bg-[#27272a] text-white"
-                          : "border-[#2c2c31] bg-[#1c1c20] text-zinc-400 hover:text-zinc-200"
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
+          {tab === "control_center" && (() => {
+            const { left: leftCols, right: rightCols } = getVisualColumns();
+            const disabledBlocks = ALL_BLOCKS.filter(
+              (b) => !enabledBlocks.includes(b)
+            );
+            const activeBuiltins = config.control_center.enabled_tiles
+              .map((id) => BUILTIN_TILES.find((t) => t.id === id))
+              .filter((t): t is (typeof BUILTIN_TILES)[number] => Boolean(t));
+            const inactiveBuiltins = BUILTIN_TILES.filter(
+              (t) => !config.control_center.enabled_tiles.includes(t.id)
+            );
 
-                {config.control_center.layout.mode === "stack" ? (
-                  <div className="space-y-2 pt-1">
-                    {config.control_center.layout.stack_order.map((blk, i) => (
-                      <div
-                        key={blk}
-                        className="flex items-center justify-between rounded-md border border-[#2c2c31] bg-[#1c1c20] px-3 py-2.5"
-                      >
-                        <div>
-                          <div className="text-xs font-medium text-zinc-100">
-                            {BLOCK_META[blk].title}
-                          </div>
-                          <div className="text-[11px] text-zinc-500">
-                            {BLOCK_META[blk].sub}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1">
-                          <button
-                            onClick={() => moveStackBlock(i, -1)}
-                            disabled={i === 0}
-                            className="rounded border border-[#323238] bg-[#222226] p-1 text-zinc-300 disabled:opacity-30 hover:bg-[#2a2a30]"
-                          >
-                            <ArrowUp className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            onClick={() => moveStackBlock(i, 1)}
-                            disabled={
-                              i ===
-                              config.control_center.layout.stack_order.length - 1
-                            }
-                            className="rounded border border-[#323238] bg-[#222226] p-1 text-zinc-300 disabled:opacity-30 hover:bg-[#2a2a30]"
-                          >
-                            <ArrowDown className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="space-y-2 pt-1">
-                    <div className="flex justify-end">
-                      <button
-                        onClick={() =>
-                          persist({
-                            ...config,
-                            control_center: {
-                              ...config.control_center,
-                              layout: {
-                                ...config.control_center.layout,
-                                grid_left: config.control_center.layout.grid_right,
-                                grid_right: config.control_center.layout.grid_left,
-                              },
-                            },
-                          })
-                        }
-                        className="flex items-center gap-1 rounded border border-[#323238] bg-[#222226] px-2.5 py-1 text-[11px] text-zinc-300 hover:bg-[#2a2a30]"
-                      >
-                        <ArrowLeftRight className="h-3 w-3" />
-                        Swap left / right columns
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2.5">
+            const renderBlockIcon = (b: PanelBlock) => {
+              if (b === "controls")
+                return <SlidersHorizontal className="h-3.5 w-3.5 text-zinc-400" />;
+              if (b === "notifications")
+                return <Bell className="h-3.5 w-3.5 text-zinc-400" />;
+              return <Calendar className="h-3.5 w-3.5 text-zinc-400" />;
+            };
+
+            return (
+              <div className="max-w-xl space-y-6">
+                <Section title="Interactive Panel Grid">
+                  <p className="text-[11px] text-zinc-500">
+                    Drag blocks between columns to form a 2 × 2 grid (a lone
+                    side stretches full height) or drop all blocks into one
+                    column for a 1 × 3 stack. Click × to disable any panel.
+                  </p>
+
+                  <div className="grid grid-cols-2 gap-2.5 pt-1">
                     {(["left", "right"] as const).map((side) => {
-                      const blocks =
-                        side === "left"
-                          ? config.control_center.layout.grid_left
-                          : config.control_center.layout.grid_right;
-                      const stretched = blocks.length === 1;
+                      const blocks = side === "left" ? leftCols : rightCols;
+                      const otherCount =
+                        side === "left" ? rightCols.length : leftCols.length;
+                      const stretched = blocks.length === 1 && otherCount > 0;
+                      const zoneId = `col-${side}`;
+                      const isOver = dragOverZone === zoneId;
+
                       return (
                         <div
                           key={side}
-                          className="flex flex-col gap-2 rounded-lg border border-[#2c2c31] bg-[#141416] p-2.5"
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            setDragOverZone(zoneId);
+                          }}
+                          onDragLeave={() => {
+                            if (dragOverZone === zoneId) setDragOverZone(null);
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            setDragOverZone(null);
+                            if (dragBlock) {
+                              dropBlockIntoColumn(dragBlock, side);
+                              setDragBlock(null);
+                            }
+                          }}
+                          className={`flex min-h-[188px] flex-col gap-2 rounded-lg border p-2.5 transition ${
+                            isOver
+                              ? "border-indigo-400/70 bg-indigo-500/10"
+                              : blocks.length === 0
+                                ? "border-dashed border-[#34343e] bg-[#131317]"
+                                : "border-[#2c2c31] bg-[#141416]"
+                          }`}
                         >
-                          <div className="flex items-center justify-between px-0.5">
-                            <span className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">
-                              {side === "left" ? "Left Column" : "Right Column"}
-                            </span>
-                            {blocks.length === 2 && (
-                              <button
-                                onClick={() => flipGridOrder(side)}
-                                className="text-[11px] text-zinc-400 hover:text-zinc-200"
-                              >
-                                Flip top/bottom
-                              </button>
-                            )}
-                          </div>
-                          {blocks.map((blk) => (
-                            <div
-                              key={blk}
-                              className={`flex flex-col justify-between rounded-md border border-[#323238] bg-[#1e1e24] p-3 ${
-                                stretched ? "min-h-[144px]" : "min-h-[68px]"
-                              }`}
-                            >
-                              <div className="flex items-start justify-between gap-2">
-                                <div>
-                                  <div className="text-xs font-medium text-zinc-100">
-                                    {BLOCK_META[blk].title}
+                          {blocks.length === 0 ? (
+                            <div className="flex flex-1 items-center justify-center text-center text-[11px] text-zinc-500">
+                              Drop a block here for 2 × 2 layout
+                            </div>
+                          ) : (
+                            blocks.map((blk) => {
+                              const cardZone = `card-${blk}`;
+                              const cardHot = dragOverZone === cardZone;
+                              return (
+                                <div
+                                  key={blk}
+                                  draggable
+                                  onDragStart={() => setDragBlock(blk)}
+                                  onDragEnd={() => {
+                                    setDragBlock(null);
+                                    setDragOverZone(null);
+                                  }}
+                                  onDragOver={(e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    setDragOverZone(cardZone);
+                                  }}
+                                  onDrop={(e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    setDragOverZone(null);
+                                    if (dragBlock && dragBlock !== blk) {
+                                      dropBlockIntoColumn(dragBlock, side, blk);
+                                      setDragBlock(null);
+                                    }
+                                  }}
+                                  className={`group flex cursor-grab flex-col justify-between rounded-md border p-3 transition active:cursor-grabbing ${
+                                    stretched ? "flex-1 min-h-[156px]" : "min-h-[74px]"
+                                  } ${
+                                    cardHot
+                                      ? "border-indigo-400 bg-[#252532]"
+                                      : "border-[#323238] bg-[#1e1e24] hover:border-zinc-500"
+                                  }`}
+                                >
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="flex items-center gap-2">
+                                      <GripVertical className="h-3.5 w-3.5 text-zinc-500" />
+                                      {renderBlockIcon(blk)}
+                                      <span className="text-xs font-medium text-zinc-100">
+                                        {BLOCK_META[blk].title}
+                                      </span>
+                                    </div>
+                                    <button
+                                      onClick={() => disableBlock(blk)}
+                                      className="rounded p-0.5 text-zinc-500 hover:bg-zinc-700/70 hover:text-zinc-100"
+                                    >
+                                      <X className="h-3.5 w-3.5" />
+                                    </button>
                                   </div>
-                                  <div className="text-[11px] text-zinc-500">
+                                  <div className="pl-5 text-[11px] text-zinc-500">
                                     {stretched
                                       ? "Full height (2× stacked)"
                                       : BLOCK_META[blk].sub}
                                   </div>
                                 </div>
-                                {!stretched && (
-                                  <button
-                                    onClick={() => swapGridColumn(blk)}
-                                    title="Move to other column"
-                                    className="rounded border border-[#3a3a42] bg-[#25252b] p-1 text-zinc-300 hover:bg-[#303038]"
-                                  >
-                                    <ArrowLeftRight className="h-3.5 w-3.5" />
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                          ))}
+                              );
+                            })
+                          )}
                         </div>
                       );
                     })}
-                    </div>
                   </div>
-                )}
-              </Section>
 
-              <Section title="Quick Toggles">
-                <div className="space-y-1.5">
-                  {BUILTIN_TILES.map((t) => {
-                    const enabled = config.control_center.enabled_tiles.includes(
-                      t.id
-                    );
-                    const idx = config.control_center.enabled_tiles.indexOf(t.id);
-                    return (
+                  {disabledBlocks.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      <span className="mr-1 text-[11px] text-zinc-500">
+                        Disabled panels:
+                      </span>
+                      {disabledBlocks.map((blk) => (
+                        <button
+                          key={blk}
+                          draggable
+                          onDragStart={() => setDragBlock(blk)}
+                          onDragEnd={() => {
+                            setDragBlock(null);
+                            setDragOverZone(null);
+                          }}
+                          onClick={() => enableBlock(blk)}
+                          className="flex items-center gap-1.5 rounded-md border border-dashed border-[#383842] bg-[#1a1a1f] px-2.5 py-1 text-[11px] text-zinc-300 hover:border-zinc-500 hover:bg-[#24242b]"
+                        >
+                          <Plus className="h-3 w-3" />
+                          <span>{BLOCK_META[blk].title}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </Section>
+
+                <Section title="Quick Toggles">
+                  <p className="text-[11px] text-zinc-500">
+                    Drag active tiles to reorder, click × to remove, or click +
+                    below to add Windows toggles.
+                  </p>
+
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    {activeBuiltins.map((t) => (
                       <div
                         key={t.id}
-                        className="flex items-center justify-between rounded-md border border-[#2c2c31] bg-[#1c1c20] px-3 py-2"
+                        draggable
+                        onDragStart={() => setDragTileId(t.id)}
+                        onDragEnd={() => setDragTileId(null)}
+                        onDragOver={(e) => e.preventDefault()}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          if (dragTileId) {
+                            reorderTile(dragTileId, t.id);
+                            setDragTileId(null);
+                          }
+                        }}
+                        className="flex cursor-grab items-center justify-between rounded-md border border-[#323238] bg-[#1e1e24] px-2.5 py-2 hover:border-zinc-500 active:cursor-grabbing"
                       >
-                        <div>
-                          <div className="text-xs font-medium text-zinc-100">
-                            {t.label}
-                          </div>
-                          <div className="text-[11px] text-zinc-500">
-                            {t.desc}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          {enabled && (
-                            <div className="flex items-center gap-1">
-                              <button
-                                onClick={() => moveBuiltinTile(t.id, -1)}
-                                disabled={idx <= 0}
-                                className="rounded border border-[#323238] bg-[#222226] p-1 text-zinc-300 disabled:opacity-30 hover:bg-[#2a2a30]"
-                              >
-                                <ArrowUp className="h-3 w-3" />
-                              </button>
-                              <button
-                                onClick={() => moveBuiltinTile(t.id, 1)}
-                                disabled={
-                                  idx ===
-                                  config.control_center.enabled_tiles.length - 1
-                                }
-                                className="rounded border border-[#323238] bg-[#222226] p-1 text-zinc-300 disabled:opacity-30 hover:bg-[#2a2a30]"
-                              >
-                                <ArrowDown className="h-3 w-3" />
-                              </button>
+                        <div className="flex min-w-0 items-center gap-2">
+                          <GripVertical className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+                          <div className="min-w-0">
+                            <div className="truncate text-xs font-medium text-zinc-100">
+                              {t.label}
                             </div>
-                          )}
-                          <Toggle
-                            checked={enabled}
-                            onChange={() => toggleBuiltinTile(t.id)}
-                          />
+                            <div className="truncate text-[10px] text-zinc-500">
+                              {t.desc}
+                            </div>
+                          </div>
                         </div>
+                        <button
+                          onClick={() => toggleBuiltinTile(t.id)}
+                          className="rounded p-0.5 text-zinc-500 hover:bg-zinc-700/70 hover:text-zinc-100"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
                       </div>
-                    );
-                  })}
-                </div>
-              </Section>
-
-              <Section title="Custom Quick Toggles">
-                {config.control_center.custom_toggles.length > 0 && (
-                  <div className="space-y-1.5">
+                    ))}
                     {config.control_center.custom_toggles.map((ct) => (
                       <div
                         key={ct.id}
-                        className="flex items-center justify-between rounded-md border border-[#2c2c31] bg-[#1c1c20] px-3 py-2"
+                        className="flex items-center justify-between rounded-md border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-2"
                       >
                         <div className="min-w-0">
-                          <div className="text-xs font-medium text-zinc-100">
+                          <div className="truncate text-xs font-medium text-zinc-100">
                             {ct.label}
                           </div>
-                          <div className="truncate text-[11px] text-zinc-500">
+                          <div className="truncate text-[10px] text-zinc-400">
                             {ct.command} {ct.args}
                           </div>
                         </div>
                         <button
                           onClick={() => removeCustomToggle(ct.id)}
-                          className="rounded border border-[#323238] bg-[#222226] p-1.5 text-zinc-400 hover:text-rose-400"
+                          className="rounded p-0.5 text-zinc-400 hover:bg-zinc-700/70 hover:text-rose-300"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <X className="h-3.5 w-3.5" />
                         </button>
                       </div>
                     ))}
                   </div>
-                )}
 
-                <div className="grid grid-cols-3 gap-2 pt-1">
-                  <input
-                    value={customLabel}
-                    onChange={(e) => setCustomLabel(e.target.value)}
-                    placeholder="Label (e.g. VPN)"
-                    className="rounded-md border border-[#2c2c31] bg-[#141416] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
-                  />
-                  <input
-                    value={customCmd}
-                    onChange={(e) => setCustomCmd(e.target.value)}
-                    placeholder="Command / URI / .exe"
-                    className="rounded-md border border-[#2c2c31] bg-[#141416] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
-                  />
-                  <div className="flex gap-1.5">
+                  {inactiveBuiltins.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      <span className="mr-1 text-[11px] text-zinc-500">
+                        Available:
+                      </span>
+                      {inactiveBuiltins.map((t) => (
+                        <button
+                          key={t.id}
+                          draggable
+                          onDragStart={() => setDragTileId(t.id)}
+                          onDragEnd={() => setDragTileId(null)}
+                          onClick={() => toggleBuiltinTile(t.id)}
+                          className="flex items-center gap-1 rounded-md border border-dashed border-[#383842] bg-[#1a1a1f] px-2.5 py-1 text-[11px] text-zinc-300 hover:border-zinc-500 hover:bg-[#24242b]"
+                        >
+                          <Plus className="h-3 w-3" />
+                          <span>{t.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-3 gap-2 pt-2">
                     <input
-                      value={customArgs}
-                      onChange={(e) => setCustomArgs(e.target.value)}
-                      placeholder="Args (opt)"
-                      className="min-w-0 flex-1 rounded-md border border-[#2c2c31] bg-[#141416] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+                      value={customLabel}
+                      onChange={(e) => setCustomLabel(e.target.value)}
+                      placeholder="Custom label"
+                      className="rounded-md border border-[#2c2c31] bg-[#141416] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
                     />
-                    <button
-                      onClick={addCustomToggle}
-                      className="flex items-center gap-1 rounded-md border border-zinc-500 bg-zinc-200 px-2.5 py-1.5 text-xs font-medium text-zinc-900 hover:bg-white"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      Add
-                    </button>
+                    <input
+                      value={customCmd}
+                      onChange={(e) => setCustomCmd(e.target.value)}
+                      placeholder="Command / URI / .exe"
+                      className="rounded-md border border-[#2c2c31] bg-[#141416] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+                    />
+                    <div className="flex gap-1.5">
+                      <input
+                        value={customArgs}
+                        onChange={(e) => setCustomArgs(e.target.value)}
+                        placeholder="Args (opt)"
+                        className="min-w-0 flex-1 rounded-md border border-[#2c2c31] bg-[#141416] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+                      />
+                      <button
+                        onClick={addCustomToggle}
+                        className="flex items-center gap-1 rounded-md border border-zinc-500 bg-zinc-200 px-2.5 py-1.5 text-xs font-medium text-zinc-900 hover:bg-white"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Add
+                      </button>
+                    </div>
                   </div>
-                </div>
-              </Section>
-            </div>
-          )}
+                </Section>
+              </div>
+            );
+          })()}
 
           {tab === "theme" && (
             <div className="max-w-xl space-y-6">
@@ -1283,15 +1438,29 @@ export default function App() {
                   {config.pinned_apps.map((app) => (
                     <div
                       key={app.id}
-                      className="flex items-center justify-between rounded-md border border-[#2c2c31] bg-[#1c1c20] px-3 py-2"
+                      draggable
+                      onDragStart={() => setDragPinId(app.id)}
+                      onDragEnd={() => setDragPinId(null)}
+                      onDragOver={(e) => e.preventDefault()}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        if (dragPinId) {
+                          reorderPinnedApp(dragPinId, app.id);
+                          setDragPinId(null);
+                        }
+                      }}
+                      className="flex cursor-grab items-center justify-between rounded-md border border-[#2c2c31] bg-[#1c1c20] px-3 py-2 hover:border-zinc-500 active:cursor-grabbing"
                     >
-                      <div className="min-w-0 pr-3">
-                        <p className="truncate text-xs font-medium text-zinc-100">
-                          {app.name}
-                        </p>
-                        <p className="truncate text-[11px] text-zinc-500">
-                          {app.path} {app.args}
-                        </p>
+                      <div className="flex min-w-0 items-center gap-2 pr-3">
+                        <GripVertical className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-medium text-zinc-100">
+                            {app.name}
+                          </p>
+                          <p className="truncate text-[11px] text-zinc-500">
+                            {app.path} {app.args}
+                          </p>
+                        </div>
                       </div>
                       <button
                         onClick={() =>
@@ -1302,9 +1471,9 @@ export default function App() {
                             ),
                           })
                         }
-                        className="rounded border border-[#323238] px-2 py-1 text-[11px] text-zinc-400 hover:text-zinc-100"
+                        className="rounded p-1 text-zinc-500 hover:bg-zinc-700/70 hover:text-zinc-100"
                       >
-                        Remove
+                        <X className="h-3.5 w-3.5" />
                       </button>
                     </div>
                   ))}
@@ -1516,5 +1685,33 @@ function ColorRow({
         />
       </div>
     </label>
+  );
+}
+
+function DockModuleChip({
+  icon,
+  label,
+  surface,
+  onRemove,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  surface: string;
+  onRemove: () => void;
+}) {
+  return (
+    <div
+      className="flex items-center gap-1.5 rounded-md border border-white/10 px-2 py-1 text-[11px] text-zinc-200"
+      style={{ background: surface }}
+    >
+      {icon}
+      <span>{label}</span>
+      <button
+        onClick={onRemove}
+        className="rounded p-0.5 text-zinc-400 hover:bg-white/15 hover:text-white"
+      >
+        <X className="h-3 w-3" />
+      </button>
+    </div>
   );
 }

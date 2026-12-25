@@ -302,7 +302,7 @@ pub enum ActivePanel {
 pub struct DockLayoutMetrics {
     pub width_dip: f32,
     pub height_dip: f32,
-    pub start_rect: D2D_RECT_F,
+    pub start_rect: Option<D2D_RECT_F>,
     pub media: Option<InlineMediaRects>,
     pub left_divider_x: Option<f32>,
     pub slots: Vec<ItemSlot>,
@@ -329,7 +329,12 @@ pub fn compute_dock_layout(
     let spacing = (config.layout.icon_spacing * 0.65 * scale_ratio).clamp(2.0, 8.0);
     let pad_x = (config.layout.padding_x.max(8.0) - 2.0).max(8.0);
 
-    let start_w = (26.0 * scale_ratio).clamp(22.0, 32.0);
+    let show_start_now = config.layout.show_start;
+    let start_w = if show_start_now {
+        (26.0 * scale_ratio).clamp(22.0, 32.0)
+    } else {
+        0.0
+    };
     let show_media_now = config.layout.show_media && media.active && max_width_dip >= 380.0;
     let media_btn_w = (24.0 * scale_ratio).clamp(20.0, 28.0);
     let media_w = if show_media_now {
@@ -337,8 +342,16 @@ pub fn compute_dock_layout(
     } else {
         0.0
     };
-    let media_gap = if show_media_now { 4.0 } else { 0.0 };
-    let left_div_gap = (9.0 * scale_ratio).clamp(7.0, 12.0);
+    let media_gap = if show_media_now && show_start_now {
+        4.0
+    } else {
+        0.0
+    };
+    let left_div_gap = if show_start_now || show_media_now {
+        (9.0 * scale_ratio).clamp(7.0, 12.0)
+    } else {
+        0.0
+    };
 
     let has_pinned = items.iter().any(|it| it.is_pinned);
     let has_unpinned = items.iter().any(|it| !it.is_pinned);
@@ -416,13 +429,18 @@ pub fn compute_dock_layout(
 
     let mut x = pad_x;
 
-    let start_rect = D2D_RECT_F {
-        left: x,
-        top: 7.0,
-        right: x + start_w,
-        bottom: h - 7.0,
+    let start_rect = if show_start_now {
+        let r = D2D_RECT_F {
+            left: x,
+            top: 7.0,
+            right: x + start_w,
+            bottom: h - 7.0,
+        };
+        x += start_w;
+        Some(r)
+    } else {
+        None
     };
-    x += start_w;
 
     let media_rects = if show_media_now {
         x += media_gap;
@@ -464,8 +482,13 @@ pub fn compute_dock_layout(
         None
     };
 
-    let left_divider_x = Some(x + left_div_gap * 0.5);
-    x += left_div_gap;
+    let left_divider_x = if left_div_gap > 0.0 && n > 0 {
+        let d = x + left_div_gap * 0.5;
+        x += left_div_gap;
+        Some(d)
+    } else {
+        None
+    };
 
     let mut slots = Vec::with_capacity(n);
     let mut pinned_divider_x = None;
@@ -861,8 +884,7 @@ impl DockSurface {
                     .CreateSolidColorBrush(&to_d2d(border_col), None)
                     .ok();
 
-                {
-                    let sr = layout.start_rect;
+                if let Some(sr) = layout.start_rect {
                     let is_on = active_panel == ActivePanel::Start;
                     if hover_widget == HoverWidget::Start || is_on {
                         if let Some(sb) = hover_brush.as_ref().or(surf_brush.as_ref()) {

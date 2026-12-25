@@ -10,6 +10,7 @@ export type PanelLayoutMode = "stack" | "grid2x2";
 
 export interface ControlCenterLayoutConfig {
   mode: PanelLayoutMode;
+  enabled_blocks: PanelBlock[];
   stack_order: PanelBlock[];
   grid_left: PanelBlock[];
   grid_right: PanelBlock[];
@@ -65,6 +66,7 @@ export interface RicelandConfig {
     icon_spacing: number;
     padding_x: number;
     corner_radius: number;
+    show_start: boolean;
     show_media: boolean;
     show_visualizer: boolean;
     hide_dock_in_fullscreen: boolean;
