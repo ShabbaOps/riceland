@@ -60,7 +60,7 @@ jobs:
         run: cargo build --release -p riceland-dock
 
       - name: Upload Dock Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: riceland-windows-x64
           path: target/release/riceland.exe
