@@ -115,9 +115,9 @@ impl StartMenuSurface {
     }
 
     pub fn is_app_pinned(app: &StartAppEntry, pinned_apps: &[String]) -> bool {
-        pinned_apps.iter().any(|p| {
-            p.eq_ignore_ascii_case(&app.lnk_path) || p.eq_ignore_ascii_case(&app.name)
-        })
+        pinned_apps
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(&app.lnk_path) || p.eq_ignore_ascii_case(&app.name))
     }
 
     pub fn compute_visible_layout(

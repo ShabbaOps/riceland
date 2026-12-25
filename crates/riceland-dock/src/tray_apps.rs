@@ -8,7 +8,7 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows::Win32::System::Registry::{
     RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
-    REG_SZ, REG_VALUE_TYPE,
+    REG_BINARY, REG_SZ, REG_VALUE_TYPE,
 };
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, TerminateProcess, PROCESS_NAME_WIN32,
@@ -24,12 +24,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GWL_STYLE, SW_RESTORE, SW_SHOW, WS_CAPTION, WS_OVERLAPPEDWINDOW,
 };
 
+use crate::icons::query_pid_aumid;
 use crate::windows_tracker::launch_app;
 
 #[derive(Debug, Clone)]
 pub struct TrayAppItem {
     pub name: String,
     pub exe_path: String,
+    pub aumid: Option<String>,
+    pub icon_snapshot: Option<Vec<u8>>,
     pub pids: Vec<u32>,
     pub is_riceland: bool,
 }
@@ -48,12 +51,14 @@ pub fn collect_running_tray_apps() -> Vec<TrayAppItem> {
         items.push(TrayAppItem {
             name: "Riceland".into(),
             exe_path: p,
+            aumid: None,
+            icon_snapshot: None,
             pids: vec![pid],
             is_riceland: true,
         });
     }
 
-    for (reg_fname, reg_tooltip) in reg_entries {
+    for (reg_fname, candidates) in reg_entries {
         if matches!(
             reg_fname.as_str(),
             "explorer.exe" | "officeclicktorun.exe" | "riceland.exe" | "riceland-settings.exe"
@@ -65,10 +70,34 @@ pub fn collect_running_tray_apps() -> Vec<TrayAppItem> {
         }
         if let Some((pids, live_path)) = running.get(&reg_fname) {
             seen_exes.insert(reg_fname.clone());
-            let clean_name = clean_tooltip(&reg_tooltip, live_path);
+            let live_tail = live_path
+                .split('\\')
+                .rev()
+                .take(2)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join("\\")
+                .to_lowercase();
+            let reg_tooltip = candidates
+                .iter()
+                .find(|(ep, tip, _)| !tip.is_empty() && ep.to_lowercase().ends_with(&live_tail))
+                .or_else(|| candidates.iter().find(|(_, tip, _)| !tip.is_empty()))
+                .map(|(_, tip, _)| tip.as_str())
+                .unwrap_or("");
+            let icon_snapshot = candidates
+                .iter()
+                .find(|(ep, _, snap)| snap.is_some() && ep.to_lowercase().ends_with(&live_tail))
+                .or_else(|| candidates.iter().find(|(_, _, snap)| snap.is_some()))
+                .and_then(|(_, _, snap)| snap.clone());
+            let aumid = pids.iter().find_map(|&pid| query_pid_aumid(pid));
+            let clean_name = clean_tooltip(reg_tooltip, live_path);
             items.push(TrayAppItem {
                 name: clean_name,
                 exe_path: live_path.clone(),
+                aumid,
+                icon_snapshot,
                 pids: pids.clone(),
                 is_riceland: false,
             });
@@ -162,8 +191,10 @@ unsafe fn query_process_path(pid: u32) -> Option<String> {
     }
 }
 
-fn read_notify_icon_settings() -> Vec<(String, String)> {
-    let mut best_by_file: HashMap<String, String> = HashMap::new();
+type NotifyIconCandidate = (String, String, Option<Vec<u8>>);
+
+fn read_notify_icon_settings() -> Vec<(String, Vec<NotifyIconCandidate>)> {
+    let mut by_file: HashMap<String, Vec<NotifyIconCandidate>> = HashMap::new();
     unsafe {
         let mut root = HKEY::default();
         if RegOpenKeyExW(
@@ -207,10 +238,11 @@ fn read_notify_icon_settings() -> Vec<(String, String)> {
                         .map(|s| s.to_lowercase())
                     {
                         let tip = query_reg_string(sub, w!("InitialTooltip")).unwrap_or_default();
-                        let entry = best_by_file.entry(fname).or_default();
-                        if entry.is_empty() && !tip.is_empty() {
-                            *entry = tip;
-                        }
+                        let snap = query_reg_binary(sub, w!("IconSnapshot"));
+                        by_file
+                            .entry(fname)
+                            .or_default()
+                            .push((exe_path, tip, snap));
                     }
                 }
                 let _ = RegCloseKey(sub);
@@ -219,7 +251,35 @@ fn read_notify_icon_settings() -> Vec<(String, String)> {
         let _ = RegCloseKey(root);
     }
 
-    best_by_file.into_iter().collect()
+    by_file.into_iter().collect()
+}
+
+unsafe fn query_reg_binary(hkey: HKEY, name: PCWSTR) -> Option<Vec<u8>> {
+    let mut size: u32 = 0;
+    let mut reg_type = REG_VALUE_TYPE(0);
+    if RegQueryValueExW(hkey, name, None, Some(&mut reg_type), None, Some(&mut size)).is_err()
+        || reg_type != REG_BINARY
+        || size == 0
+        || size > 256 * 1024
+    {
+        return None;
+    }
+    let mut buf = vec![0u8; size as usize];
+    if RegQueryValueExW(
+        hkey,
+        name,
+        None,
+        Some(&mut reg_type),
+        Some(buf.as_mut_ptr()),
+        Some(&mut size),
+    )
+    .is_ok()
+    {
+        buf.truncate(size as usize);
+        Some(buf)
+    } else {
+        None
+    }
 }
 
 unsafe fn query_reg_string(hkey: HKEY, name: PCWSTR) -> Option<String> {

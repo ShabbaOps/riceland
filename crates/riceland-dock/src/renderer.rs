@@ -1610,12 +1610,22 @@ impl TrayPopoverSurface {
             let bmp = if item.is_riceland {
                 icon_cache.get_riceland_logo()
             } else {
-                icon_cache.get_for_path(&item.exe_path)
+                icon_cache.get_for_tray_app(
+                    &item.exe_path,
+                    item.aumid.as_deref(),
+                    item.icon_snapshot.as_deref(),
+                )
             };
             let key = if item.is_riceland {
                 "__riceland_logo__".to_string()
             } else {
-                item.exe_path.to_lowercase()
+                format!(
+                    "tray:{}",
+                    item.aumid
+                        .as_deref()
+                        .unwrap_or(&item.exe_path)
+                        .to_lowercase()
+                )
             };
             bitmaps.push(self.get_or_upload_bitmap(&key, &bmp));
         }

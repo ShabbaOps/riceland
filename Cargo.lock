@@ -2394,7 +2394,7 @@ dependencies = [
 
 [[package]]
 name = "riceland-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -2403,7 +2403,7 @@ dependencies = [
 
 [[package]]
 name = "riceland-dock"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "chrono",
  "notify",
@@ -2415,7 +2415,7 @@ dependencies = [
 
 [[package]]
 name = "riceland-settings"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "riceland-core",
  "serde",

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Activity,
@@ -27,6 +27,20 @@ import type {
 } from "./types";
 
 type Tab = "general" | "control_center" | "theme" | "displays" | "pinned" | "json";
+
+type DragPayload =
+  | { kind: "block"; id: PanelBlock; label: string }
+  | { kind: "tile"; id: string; label: string }
+  | { kind: "pin"; id: string; label: string };
+
+type ActiveDrag = {
+  payload: DragPayload;
+  startX: number;
+  startY: number;
+  x: number;
+  y: number;
+  moved: boolean;
+};
 
 const BLOCK_META: Record<PanelBlock, { title: string; sub: string }> = {
   controls: { title: "Controls", sub: "Volume, audio output, quick toggles" },
@@ -101,10 +115,117 @@ export default function App() {
   const [customCmd, setCustomCmd] = useState("");
   const [customArgs, setCustomArgs] = useState("");
 
-  const [dragBlock, setDragBlock] = useState<PanelBlock | null>(null);
+  const [activeDrag, setActiveDrag] = useState<ActiveDrag | null>(null);
   const [dragOverZone, setDragOverZone] = useState<string | null>(null);
-  const [dragTileId, setDragTileId] = useState<string | null>(null);
-  const [dragPinId, setDragPinId] = useState<string | null>(null);
+  const activeDragRef = useRef<ActiveDrag | null>(null);
+  const suppressClickRef = useRef(false);
+  const dropHandlersRef = useRef<{
+    dropBlock: (block: PanelBlock, side: "left" | "right", before?: PanelBlock) => void;
+    reorderTile: (fromId: string, toId: string) => void;
+    reorderPin: (fromId: string, toId: string) => void;
+  } | null>(null);
+
+  const startDrag = (e: React.PointerEvent, payload: DragPayload) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest("[data-no-drag]")) return;
+    const next: ActiveDrag = {
+      payload,
+      startX: e.clientX,
+      startY: e.clientY,
+      x: e.clientX,
+      y: e.clientY,
+      moved: false,
+    };
+    activeDragRef.current = next;
+    setActiveDrag(next);
+  };
+
+  useEffect(() => {
+    const resolveZone = (kind: DragPayload["kind"], x: number, y: number): string | null => {
+      const el = document.elementFromPoint(x, y) as HTMLElement | null;
+      if (!el) return null;
+      if (kind === "block") {
+        const card = el.closest("[data-drop-card]") as HTMLElement | null;
+        if (card?.dataset.dropCard) return `card-${card.dataset.dropCard}`;
+        const col = el.closest("[data-drop-col]") as HTMLElement | null;
+        if (col?.dataset.dropCol) return `col-${col.dataset.dropCol}`;
+        return null;
+      }
+      if (kind === "tile") {
+        const tile = el.closest("[data-drop-tile]") as HTMLElement | null;
+        if (tile?.dataset.dropTile) return `tile-${tile.dataset.dropTile}`;
+        return null;
+      }
+      const pin = el.closest("[data-drop-pin]") as HTMLElement | null;
+      if (pin?.dataset.dropPin) return `pin-${pin.dataset.dropPin}`;
+      return null;
+    };
+
+    const onMove = (e: PointerEvent) => {
+      const cur = activeDragRef.current;
+      if (!cur) return;
+      const moved = cur.moved || Math.hypot(e.clientX - cur.startX, e.clientY - cur.startY) >= 5;
+      const next: ActiveDrag = { ...cur, x: e.clientX, y: e.clientY, moved };
+      activeDragRef.current = next;
+      if (moved) {
+        setActiveDrag(next);
+        setDragOverZone(resolveZone(cur.payload.kind, e.clientX, e.clientY));
+      }
+    };
+
+    const onEnd = (e: PointerEvent) => {
+      const cur = activeDragRef.current;
+      if (!cur) return;
+      activeDragRef.current = null;
+      setActiveDrag(null);
+      setDragOverZone(null);
+      if (!cur.moved) return;
+
+      suppressClickRef.current = true;
+      setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 60);
+
+      const el = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
+      const handlers = dropHandlersRef.current;
+      if (!el || !handlers) return;
+
+      if (cur.payload.kind === "block") {
+        const card = el.closest("[data-drop-card]") as HTMLElement | null;
+        if (card?.dataset.dropCard && card.dataset.dropSide) {
+          const target = card.dataset.dropCard as PanelBlock;
+          const side = card.dataset.dropSide as "left" | "right";
+          if (target !== cur.payload.id) {
+            handlers.dropBlock(cur.payload.id, side, target);
+          }
+          return;
+        }
+        const col = el.closest("[data-drop-col]") as HTMLElement | null;
+        if (col?.dataset.dropCol) {
+          handlers.dropBlock(cur.payload.id, col.dataset.dropCol as "left" | "right");
+        }
+      } else if (cur.payload.kind === "tile") {
+        const tile = el.closest("[data-drop-tile]") as HTMLElement | null;
+        if (tile?.dataset.dropTile && tile.dataset.dropTile !== cur.payload.id) {
+          handlers.reorderTile(cur.payload.id, tile.dataset.dropTile);
+        }
+      } else if (cur.payload.kind === "pin") {
+        const pin = el.closest("[data-drop-pin]") as HTMLElement | null;
+        if (pin?.dataset.dropPin && pin.dataset.dropPin !== cur.payload.id) {
+          handlers.reorderPin(cur.payload.id, pin.dataset.dropPin);
+        }
+      }
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
+    };
+  }, []);
 
   async function loadSnapshot() {
     const data = await invoke<SystemSnapshot>("get_snapshot");
@@ -414,6 +535,12 @@ export default function App() {
     persist({ ...config, pinned_apps: cur });
   };
 
+  dropHandlersRef.current = {
+    dropBlock: dropBlockIntoColumn,
+    reorderTile,
+    reorderPin: reorderPinnedApp,
+  };
+
   const setDockModule = (key: DockModuleKey, value: boolean) => {
     persist({
       ...config,
@@ -464,7 +591,20 @@ export default function App() {
   };
 
   return (
-    <div className="flex h-screen flex-col bg-[#18181b] text-[#e4e4e7]">
+    <div
+      className={`flex h-screen flex-col bg-[#18181b] text-[#e4e4e7] ${
+        activeDrag?.moved ? "select-none cursor-grabbing" : ""
+      }`}
+    >
+      {activeDrag?.moved && (
+        <div
+          className="pointer-events-none fixed z-50 flex items-center gap-1.5 rounded-md border border-indigo-400/70 bg-[#232332] px-3 py-1.5 text-xs font-medium text-zinc-100 shadow-xl"
+          style={{ left: activeDrag.x + 12, top: activeDrag.y + 12 }}
+        >
+          <GripVertical className="h-3.5 w-3.5 text-indigo-300" />
+          <span>{activeDrag.payload.label}</span>
+        </div>
+      )}
       <header className="relative flex items-center justify-between border-b border-[#27272a] bg-[#141416] px-5 py-3">
         <div className="flex items-center gap-2.5">
           <span className="text-sm font-semibold text-zinc-100">Riceland</span>
@@ -816,7 +956,7 @@ export default function App() {
                 </Row>
                 <div className="flex items-center justify-between pt-1">
                   <div className="text-xs text-zinc-400">
-                    {updateMsg ?? "Current version: v0.2.1"}
+                    {updateMsg ?? "Current version: v0.2.2"}
                   </div>
                   <div className="flex items-center gap-2">
                     {updateInfo?.update_available && (
@@ -895,21 +1035,7 @@ export default function App() {
                       return (
                         <div
                           key={side}
-                          onDragOver={(e) => {
-                            e.preventDefault();
-                            setDragOverZone(zoneId);
-                          }}
-                          onDragLeave={() => {
-                            if (dragOverZone === zoneId) setDragOverZone(null);
-                          }}
-                          onDrop={(e) => {
-                            e.preventDefault();
-                            setDragOverZone(null);
-                            if (dragBlock) {
-                              dropBlockIntoColumn(dragBlock, side);
-                              setDragBlock(null);
-                            }
-                          }}
+                          data-drop-col={side}
                           className={`flex min-h-[188px] flex-col gap-2 rounded-lg border p-2.5 transition ${
                             isOver
                               ? "border-indigo-400/70 bg-indigo-500/10"
@@ -926,35 +1052,30 @@ export default function App() {
                             blocks.map((blk) => {
                               const cardZone = `card-${blk}`;
                               const cardHot = dragOverZone === cardZone;
+                              const isDraggingSelf =
+                                activeDrag?.moved &&
+                                activeDrag.payload.kind === "block" &&
+                                activeDrag.payload.id === blk;
                               return (
                                 <div
                                   key={blk}
-                                  draggable
-                                  onDragStart={() => setDragBlock(blk)}
-                                  onDragEnd={() => {
-                                    setDragBlock(null);
-                                    setDragOverZone(null);
-                                  }}
-                                  onDragOver={(e) => {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    setDragOverZone(cardZone);
-                                  }}
-                                  onDrop={(e) => {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    setDragOverZone(null);
-                                    if (dragBlock && dragBlock !== blk) {
-                                      dropBlockIntoColumn(dragBlock, side, blk);
-                                      setDragBlock(null);
-                                    }
-                                  }}
-                                  className={`group flex cursor-grab flex-col justify-between rounded-md border p-3 transition active:cursor-grabbing ${
+                                  data-drop-card={blk}
+                                  data-drop-side={side}
+                                  onPointerDown={(e) =>
+                                    startDrag(e, {
+                                      kind: "block",
+                                      id: blk,
+                                      label: BLOCK_META[blk].title,
+                                    })
+                                  }
+                                  className={`group flex cursor-grab select-none flex-col justify-between rounded-md border p-3 transition active:cursor-grabbing ${
                                     stretched ? "flex-1 min-h-[156px]" : "min-h-[74px]"
                                   } ${
-                                    cardHot
-                                      ? "border-indigo-400 bg-[#252532]"
-                                      : "border-[#323238] bg-[#1e1e24] hover:border-zinc-500"
+                                    isDraggingSelf
+                                      ? "opacity-45 border-indigo-400/60 bg-[#1e1e28]"
+                                      : cardHot
+                                        ? "border-indigo-400 bg-[#252532]"
+                                        : "border-[#323238] bg-[#1e1e24] hover:border-zinc-500"
                                   }`}
                                 >
                                   <div className="flex items-start justify-between gap-2">
@@ -966,6 +1087,7 @@ export default function App() {
                                       </span>
                                     </div>
                                     <button
+                                      data-no-drag="true"
                                       onClick={() => disableBlock(blk)}
                                       className="rounded p-0.5 text-zinc-500 hover:bg-zinc-700/70 hover:text-zinc-100"
                                     >
@@ -994,14 +1116,17 @@ export default function App() {
                       {disabledBlocks.map((blk) => (
                         <button
                           key={blk}
-                          draggable
-                          onDragStart={() => setDragBlock(blk)}
-                          onDragEnd={() => {
-                            setDragBlock(null);
-                            setDragOverZone(null);
+                          onPointerDown={(e) =>
+                            startDrag(e, {
+                              kind: "block",
+                              id: blk,
+                              label: BLOCK_META[blk].title,
+                            })
+                          }
+                          onClick={() => {
+                            if (!suppressClickRef.current) enableBlock(blk);
                           }}
-                          onClick={() => enableBlock(blk)}
-                          className="flex items-center gap-1.5 rounded-md border border-dashed border-[#383842] bg-[#1a1a1f] px-2.5 py-1 text-[11px] text-zinc-300 hover:border-zinc-500 hover:bg-[#24242b]"
+                          className="flex cursor-grab select-none items-center gap-1.5 rounded-md border border-dashed border-[#383842] bg-[#1a1a1f] px-2.5 py-1 text-[11px] text-zinc-300 hover:border-zinc-500 hover:bg-[#24242b] active:cursor-grabbing"
                         >
                           <Plus className="h-3 w-3" />
                           <span>{BLOCK_META[blk].title}</span>
@@ -1018,41 +1143,52 @@ export default function App() {
                   </p>
 
                   <div className="grid grid-cols-2 gap-2 pt-1">
-                    {activeBuiltins.map((t) => (
-                      <div
-                        key={t.id}
-                        draggable
-                        onDragStart={() => setDragTileId(t.id)}
-                        onDragEnd={() => setDragTileId(null)}
-                        onDragOver={(e) => e.preventDefault()}
-                        onDrop={(e) => {
-                          e.preventDefault();
-                          if (dragTileId) {
-                            reorderTile(dragTileId, t.id);
-                            setDragTileId(null);
+                    {activeBuiltins.map((t) => {
+                      const tileHot = dragOverZone === `tile-${t.id}`;
+                      const tileSelf =
+                        activeDrag?.moved &&
+                        activeDrag.payload.kind === "tile" &&
+                        activeDrag.payload.id === t.id;
+                      return (
+                        <div
+                          key={t.id}
+                          data-drop-tile={t.id}
+                          onPointerDown={(e) =>
+                            startDrag(e, {
+                              kind: "tile",
+                              id: t.id,
+                              label: t.label,
+                            })
                           }
-                        }}
-                        className="flex cursor-grab items-center justify-between rounded-md border border-[#323238] bg-[#1e1e24] px-2.5 py-2 hover:border-zinc-500 active:cursor-grabbing"
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <GripVertical className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
-                          <div className="min-w-0">
-                            <div className="truncate text-xs font-medium text-zinc-100">
-                              {t.label}
-                            </div>
-                            <div className="truncate text-[10px] text-zinc-500">
-                              {t.desc}
+                          className={`flex cursor-grab select-none items-center justify-between rounded-md border px-2.5 py-2 transition active:cursor-grabbing ${
+                            tileSelf
+                              ? "opacity-45 border-indigo-400/60 bg-[#1e1e28]"
+                              : tileHot
+                                ? "border-indigo-400 bg-[#252532]"
+                                : "border-[#323238] bg-[#1e1e24] hover:border-zinc-500"
+                          }`}
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <GripVertical className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+                            <div className="min-w-0">
+                              <div className="truncate text-xs font-medium text-zinc-100">
+                                {t.label}
+                              </div>
+                              <div className="truncate text-[10px] text-zinc-500">
+                                {t.desc}
+                              </div>
                             </div>
                           </div>
+                          <button
+                            data-no-drag="true"
+                            onClick={() => toggleBuiltinTile(t.id)}
+                            className="rounded p-0.5 text-zinc-500 hover:bg-zinc-700/70 hover:text-zinc-100"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
                         </div>
-                        <button
-                          onClick={() => toggleBuiltinTile(t.id)}
-                          className="rounded p-0.5 text-zinc-500 hover:bg-zinc-700/70 hover:text-zinc-100"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    ))}
+                      );
+                    })}
                     {config.control_center.custom_toggles.map((ct) => (
                       <div
                         key={ct.id}
@@ -1084,11 +1220,17 @@ export default function App() {
                       {inactiveBuiltins.map((t) => (
                         <button
                           key={t.id}
-                          draggable
-                          onDragStart={() => setDragTileId(t.id)}
-                          onDragEnd={() => setDragTileId(null)}
-                          onClick={() => toggleBuiltinTile(t.id)}
-                          className="flex items-center gap-1 rounded-md border border-dashed border-[#383842] bg-[#1a1a1f] px-2.5 py-1 text-[11px] text-zinc-300 hover:border-zinc-500 hover:bg-[#24242b]"
+                          onPointerDown={(e) =>
+                            startDrag(e, {
+                              kind: "tile",
+                              id: t.id,
+                              label: t.label,
+                            })
+                          }
+                          onClick={() => {
+                            if (!suppressClickRef.current) toggleBuiltinTile(t.id);
+                          }}
+                          className="flex cursor-grab select-none items-center gap-1 rounded-md border border-dashed border-[#383842] bg-[#1a1a1f] px-2.5 py-1 text-[11px] text-zinc-300 hover:border-zinc-500 hover:bg-[#24242b] active:cursor-grabbing"
                         >
                           <Plus className="h-3 w-3" />
                           <span>{t.label}</span>
@@ -1435,48 +1577,59 @@ export default function App() {
                   </p>
                 )}
                 <div className="space-y-2">
-                  {config.pinned_apps.map((app) => (
-                    <div
-                      key={app.id}
-                      draggable
-                      onDragStart={() => setDragPinId(app.id)}
-                      onDragEnd={() => setDragPinId(null)}
-                      onDragOver={(e) => e.preventDefault()}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        if (dragPinId) {
-                          reorderPinnedApp(dragPinId, app.id);
-                          setDragPinId(null);
-                        }
-                      }}
-                      className="flex cursor-grab items-center justify-between rounded-md border border-[#2c2c31] bg-[#1c1c20] px-3 py-2 hover:border-zinc-500 active:cursor-grabbing"
-                    >
-                      <div className="flex min-w-0 items-center gap-2 pr-3">
-                        <GripVertical className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
-                        <div className="min-w-0">
-                          <p className="truncate text-xs font-medium text-zinc-100">
-                            {app.name}
-                          </p>
-                          <p className="truncate text-[11px] text-zinc-500">
-                            {app.path} {app.args}
-                          </p>
-                        </div>
-                      </div>
-                      <button
-                        onClick={() =>
-                          persist({
-                            ...config,
-                            pinned_apps: config.pinned_apps.filter(
-                              (p) => p.id !== app.id
-                            ),
+                  {config.pinned_apps.map((app) => {
+                    const pinHot = dragOverZone === `pin-${app.id}`;
+                    const pinSelf =
+                      activeDrag?.moved &&
+                      activeDrag.payload.kind === "pin" &&
+                      activeDrag.payload.id === app.id;
+                    return (
+                      <div
+                        key={app.id}
+                        data-drop-pin={app.id}
+                        onPointerDown={(e) =>
+                          startDrag(e, {
+                            kind: "pin",
+                            id: app.id,
+                            label: app.name,
                           })
                         }
-                        className="rounded p-1 text-zinc-500 hover:bg-zinc-700/70 hover:text-zinc-100"
+                        className={`flex cursor-grab select-none items-center justify-between rounded-md border px-3 py-2 transition active:cursor-grabbing ${
+                          pinSelf
+                            ? "opacity-45 border-indigo-400/60 bg-[#1e1e28]"
+                            : pinHot
+                              ? "border-indigo-400 bg-[#252532]"
+                              : "border-[#2c2c31] bg-[#1c1c20] hover:border-zinc-500"
+                        }`}
                       >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ))}
+                        <div className="flex min-w-0 items-center gap-2 pr-3">
+                          <GripVertical className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-medium text-zinc-100">
+                              {app.name}
+                            </p>
+                            <p className="truncate text-[11px] text-zinc-500">
+                              {app.path} {app.args}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          data-no-drag="true"
+                          onClick={() =>
+                            persist({
+                              ...config,
+                              pinned_apps: config.pinned_apps.filter(
+                                (p) => p.id !== app.id
+                              ),
+                            })
+                          }
+                          className="rounded p-1 text-zinc-500 hover:bg-zinc-700/70 hover:text-zinc-100"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               </Section>
 

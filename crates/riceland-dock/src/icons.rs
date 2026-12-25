@@ -3,22 +3,37 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 
 use windows::core::{Interface, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, SIZE, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
     BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
 };
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
+    WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnLoad,
+};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
 use windows::Win32::UI::Shell::{
-    IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SHGetFileInfoW,
-    SHGetImageList, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SYSICONINDEX, SHIL_EXTRALARGE,
-    SIIGBF_ICONONLY,
+    ExtractIconExW, IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName,
+    SHGetFileInfoW, SHGetImageList, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SYSICONINDEX,
+    SHIL_EXTRALARGE, SIIGBF_ICONONLY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIconFromResourceEx, DestroyIcon, GetClassLongPtrW, GetIconInfo,
+    CreateIconFromResourceEx, DestroyIcon, GetClassLongPtrW, GetIconInfo, GetWindowThreadProcessId,
     LookupIconIdFromDirectoryEx, SendMessageTimeoutW, GCLP_HICON, GCLP_HICONSM, HICON, ICONINFO,
     ICON_BIG, ICON_SMALL2, LR_DEFAULTCOLOR, SMTO_ABORTIFHUNG, WM_GETICON,
 };
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetApplicationUserModelId(
+        hprocess: HANDLE,
+        applicationusermodelidlength: *mut u32,
+        applicationusermodelid: *mut u16,
+    ) -> i32;
+}
 
 pub static EMBEDDED_ICO: &[u8] = include_bytes!("../../../assets/riceland.ico");
 
@@ -53,10 +68,61 @@ impl IconCache {
             return bmp.clone();
         }
 
-        let extracted = if !exe_path.is_empty() {
-            extract_icon_from_path(exe_path).or_else(|| extract_icon_from_hwnd(hwnd))
+        let is_packaged_or_iconless = exe_path.is_empty()
+            || exe_path.to_lowercase().contains("\\windowsapps\\")
+            || !exe_has_embedded_icons(exe_path);
+
+        let extracted = if is_packaged_or_iconless {
+            let mut pid = 0u32;
+            unsafe {
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            }
+            let from_aumid = if pid != 0 {
+                query_pid_aumid(pid).and_then(|id| {
+                    extract_icon_from_shell_parsing_name(&format!("shell:AppsFolder\\{}", id))
+                })
+            } else {
+                None
+            };
+            from_aumid
+                .or_else(|| extract_icon_from_hwnd(hwnd))
+                .or_else(|| {
+                    if !exe_path.is_empty() {
+                        extract_icon_from_path(exe_path)
+                    } else {
+                        None
+                    }
+                })
         } else {
-            extract_icon_from_hwnd(hwnd)
+            extract_icon_from_path(exe_path).or_else(|| extract_icon_from_hwnd(hwnd))
+        };
+
+        let bmp = extracted.unwrap_or_else(|| self.fallback.clone());
+        self.by_key.insert(key, bmp.clone());
+        bmp
+    }
+
+    pub fn get_for_tray_app(
+        &mut self,
+        exe_path: &str,
+        aumid: Option<&str>,
+        icon_snapshot: Option<&[u8]>,
+    ) -> IconBitmap {
+        let key = format!("tray:{}", aumid.unwrap_or(exe_path).to_lowercase());
+        if let Some(bmp) = self.by_key.get(&key) {
+            return bmp.clone();
+        }
+
+        let extracted = if let Some(id) = aumid {
+            extract_icon_from_shell_parsing_name(&format!("shell:AppsFolder\\{}", id))
+                .or_else(|| icon_snapshot.and_then(decode_png_bytes))
+                .or_else(|| extract_icon_from_path(exe_path))
+        } else if !exe_path.is_empty() && exe_has_embedded_icons(exe_path) {
+            extract_icon_from_path(exe_path).or_else(|| icon_snapshot.and_then(decode_png_bytes))
+        } else {
+            icon_snapshot
+                .and_then(decode_png_bytes)
+                .or_else(|| extract_icon_from_path(exe_path))
         };
 
         let bmp = extracted.unwrap_or_else(|| self.fallback.clone());
@@ -96,6 +162,78 @@ impl IconCache {
             .unwrap_or_else(|| self.fallback.clone());
         self.by_key.insert(key.to_string(), bmp.clone());
         bmp
+    }
+}
+
+pub fn query_pid_aumid(pid: u32) -> Option<String> {
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 260];
+        let mut len = buf.len() as u32;
+        let rc = GetApplicationUserModelId(handle, &mut len, buf.as_mut_ptr());
+        let _ = CloseHandle(handle);
+        if rc == 0 && len > 1 {
+            let slice = &buf[..(len as usize).min(buf.len())];
+            let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+            if end > 0 {
+                return Some(String::from_utf16_lossy(&slice[..end]));
+            }
+        }
+        None
+    }
+}
+
+fn exe_has_embedded_icons(path: &str) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    let wide: Vec<u16> = OsStr::new(path)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe { ExtractIconExW(PCWSTR(wide.as_ptr()), -1, None, None, 0) > 0 }
+}
+
+pub fn decode_png_bytes(bytes: &[u8]) -> Option<IconBitmap> {
+    if bytes.is_empty() {
+        return None;
+    }
+    unsafe {
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let stream = factory.CreateStream().ok()?;
+        stream.InitializeFromMemory(bytes).ok()?;
+        let decoder = factory
+            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)
+            .ok()?;
+        let frame = decoder.GetFrame(0).ok()?;
+        let mut w = 0u32;
+        let mut h = 0u32;
+        frame.GetSize(&mut w, &mut h).ok()?;
+        if w == 0 || h == 0 || w > 512 || h > 512 {
+            return None;
+        }
+        let converter = factory.CreateFormatConverter().ok()?;
+        converter
+            .Initialize(
+                &frame,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapDitherTypeNone,
+                None,
+                0.0,
+                WICBitmapPaletteTypeCustom,
+            )
+            .ok()?;
+        let stride = w * 4;
+        let mut bgra = vec![0u8; (stride * h) as usize];
+        converter
+            .CopyPixels(std::ptr::null(), stride, &mut bgra)
+            .ok()?;
+        Some(IconBitmap {
+            width: w,
+            height: h,
+            bgra,
+        })
     }
 }
 

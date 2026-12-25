@@ -284,6 +284,7 @@ pub struct AppState {
     pub event_hooks: Vec<HWINEVENTHOOK>,
     pub anim_running: bool,
     pub last_anim_tick: Instant,
+    pub self_save_until: Option<Instant>,
     pub menu_open: bool,
     pub media_state: Arc<Mutex<MediaState>>,
     pub usage_state: Arc<Mutex<Vec<ToolUsage>>>,
@@ -665,6 +666,7 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             event_hooks: hooks,
             anim_running: false,
             last_anim_tick: Instant::now(),
+            self_save_until: None,
             menu_open: false,
             media_state: media_state.clone(),
             usage_state: usage_state.clone(),
@@ -1280,6 +1282,26 @@ impl AppState {
         }
     }
 
+    fn save_config_silently(&mut self) {
+        self.self_save_until = Some(Instant::now() + Duration::from_millis(1200));
+        let _ = self.config.save();
+    }
+
+    fn dock_key_for_cursor(&self) -> Option<isize> {
+        let mut cursor = POINT::default();
+        if unsafe { GetCursorPos(&mut cursor).is_ok() } {
+            if let Some((&k, _)) = self.docks.iter().find(|(_, d)| {
+                cursor.x >= d.monitor.rect.left
+                    && cursor.x < d.monitor.rect.right
+                    && cursor.y >= d.monitor.rect.top
+                    && cursor.y < d.monitor.rect.bottom
+            }) {
+                return Some(k);
+            }
+        }
+        self.primary_dock_key()
+    }
+
     fn toggle_start_menu_for_dock(&mut self, dock_key: isize) {
         let already = self
             .start_menu
@@ -1296,20 +1318,28 @@ impl AppState {
             return;
         }
 
-        let Some(dock) = self.docks.get(&dock_key) else {
-            return;
+        let mon = match self.docks.get_mut(&dock_key) {
+            Some(dock) => {
+                dock.is_expanded = true;
+                dock.collapse_deadline = None;
+                dock.monitor.clone()
+            }
+            None => return,
         };
-        let mon = dock.monitor.clone();
+        self.ensure_anim_timer();
+
         let scale = mon.scale;
         let w_px = (StartMenuSurface::W_DIP * scale).round() as i32;
         let h_px = (StartMenuSurface::H_DIP * scale).round() as i32;
         let x_px = mon.rect.left + (mon.width() - w_px) / 2;
         let gap_px = (10.0 * scale).round() as i32;
-        let anchor_y = if dock.is_expanded {
-            dock.last_y_px
+        let margin_px = if self.config.layout.floating {
+            (self.config.layout.margin_bottom as f32 * scale).round() as i32
         } else {
-            mon.rect.bottom - (self.config.layout.height as f32 * scale).round() as i32
+            0
         };
+        let dock_h_px = (self.config.layout.height.max(36) as f32 * scale).round() as i32;
+        let anchor_y = mon.rect.bottom - margin_px - dock_h_px;
         let y_px = (anchor_y - h_px - gap_px).max(mon.rect.top + 8);
 
         if let Some(sm) = self.start_menu.as_mut() {
@@ -2082,7 +2112,7 @@ impl AppState {
             return;
         };
 
-        if dock.is_fullscreen_hidden {
+        if dock.is_fullscreen_hidden && active_panel == ActivePanel::None {
             if dock.visible_on_screen {
                 dock.visible_on_screen = false;
                 unsafe {
@@ -2460,7 +2490,7 @@ impl AppState {
 
     fn toggle_enabled(&mut self) {
         self.config.enabled = !self.config.enabled;
-        let _ = self.config.save();
+        self.save_config_silently();
         self.sync_taskbar_and_docks(true);
     }
 
@@ -2927,7 +2957,7 @@ unsafe extern "system" fn start_menu_wndproc(
                                     } else {
                                         st.config.start_menu.pinned_apps.push(app.lnk_path.clone());
                                     }
-                                    let _ = st.config.save();
+                                    st.save_config_silently();
                                     st.redraw_start_menu();
                                 }
                             }
@@ -2950,7 +2980,7 @@ unsafe extern "system" fn start_menu_wndproc(
                                             args: String::new(),
                                             icon_path: None,
                                         });
-                                        let _ = st.config.save();
+                                        st.save_config_silently();
                                         st.refresh_windows_and_redraw(true);
                                     }
                                 }
@@ -3202,11 +3232,7 @@ unsafe extern "system" fn unified_center_wndproc(
                             }
                             let x = x_px / uc.scale;
                             let y = y_px / uc.scale;
-                            if uc
-                                .layout
-                                .mute_rect
-                                .is_some_and(|r| rect_contains(&r, x, y))
-                            {
+                            if uc.layout.mute_rect.is_some_and(|r| rect_contains(&r, x, y)) {
                                 uc.audio = toggle_mute();
                                 action = UnifiedClick::Redraw;
                             } else if uc
@@ -3909,6 +3935,12 @@ unsafe extern "system" fn controller_wndproc(
             APP_STATE.with(|s| {
                 if let Ok(mut b) = s.try_borrow_mut() {
                     if let Some(st) = b.as_mut() {
+                        if st
+                            .self_save_until
+                            .is_some_and(|until| Instant::now() < until)
+                        {
+                            return;
+                        }
                         st.config = Config::load_or_create();
                         st.sync_taskbar_and_docks(true);
                     }
@@ -3965,7 +3997,7 @@ unsafe extern "system" fn controller_wndproc(
             APP_STATE.with(|s| {
                 if let Ok(mut b) = s.try_borrow_mut() {
                     if let Some(st) = b.as_mut() {
-                        if let Some(k) = st.primary_dock_key() {
+                        if let Some(k) = st.dock_key_for_cursor() {
                             st.toggle_start_menu_for_dock(k);
                         }
                     }
@@ -4681,7 +4713,7 @@ unsafe fn handle_dock_right_click(hwnd: HWND, key: isize, x_px: f32, y_px: f32) 
                 if let Ok(mut b) = s.try_borrow_mut() {
                     if let Some(st) = b.as_mut() {
                         st.config.layout.show_media = !st.config.layout.show_media;
-                        let _ = st.config.save();
+                        st.save_config_silently();
                         st.refresh_windows_and_redraw(true);
                     }
                 }
@@ -4693,7 +4725,7 @@ unsafe fn handle_dock_right_click(hwnd: HWND, key: isize, x_px: f32, y_px: f32) 
                 if let Ok(mut b) = s.try_borrow_mut() {
                     if let Some(st) = b.as_mut() {
                         st.config.layout.show_visualizer = !st.config.layout.show_visualizer;
-                        let _ = st.config.save();
+                        st.save_config_silently();
                         st.sync_visualizer_timer();
                     }
                 }
@@ -4759,7 +4791,7 @@ unsafe fn handle_dock_right_click(hwnd: HWND, key: isize, x_px: f32, y_px: f32) 
                             } else {
                                 st.config.pinned_apps.push(make_pinned_from_item(&item));
                             }
-                            let _ = st.config.save();
+                            st.save_config_silently();
                             st.refresh_windows_and_redraw(true);
                         }
                     }

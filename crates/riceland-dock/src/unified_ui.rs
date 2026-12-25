@@ -152,7 +152,9 @@ pub fn compute_unified_layout(
         } else {
             404.0
         };
-        let total_col_h = col_need(&left_blocks).max(col_need(&right_blocks)).max(min_h);
+        let total_col_h = col_need(&left_blocks)
+            .max(col_need(&right_blocks))
+            .max(min_h);
 
         let mut place_col = |blocks: &[PanelBlock], x0: f32, x1: f32| {
             if blocks.len() == 1 {
@@ -1239,10 +1241,7 @@ impl UnifiedCenterSurface {
                         );
                         self.rt.FillEllipse(
                             &D2D1_ELLIPSE {
-                                point: D2D_POINT_2F {
-                                    x: cx,
-                                    y: cy + 4.4,
-                                },
+                                point: D2D_POINT_2F { x: cx, y: cy + 4.4 },
                                 radiusX: 1.25,
                                 radiusY: 1.25,
                             },
