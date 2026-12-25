@@ -5,6 +5,33 @@ export type WindowFilterMode =
 
 export type Alignment = "center" | "left";
 export type BackdropStyle = "solid" | "acrylic" | "blur";
+export type PanelBlock = "controls" | "notifications" | "calendar";
+export type PanelLayoutMode = "stack" | "grid2x2";
+
+export interface ControlCenterLayoutConfig {
+  mode: PanelLayoutMode;
+  stack_order: PanelBlock[];
+  grid_left: PanelBlock[];
+  grid_right: PanelBlock[];
+}
+
+export interface CustomQuickToggle {
+  id: string;
+  label: string;
+  command: string;
+  args: string;
+}
+
+export interface ControlCenterConfig {
+  layout: ControlCenterLayoutConfig;
+  enabled_tiles: string[];
+  custom_toggles: CustomQuickToggle[];
+}
+
+export interface StartMenuConfig {
+  replace_win_key: boolean;
+  pinned_apps: string[];
+}
 
 export interface PinnedApp {
   id: string;
@@ -18,6 +45,7 @@ export interface RicelandConfig {
   enabled: boolean;
   hide_native_taskbar: boolean;
   follow_windows_settings: boolean;
+  auto_update: boolean;
   multi_monitor: {
     show_on_all_displays: boolean | null;
     window_filter_mode: WindowFilterMode | null;
@@ -39,6 +67,8 @@ export interface RicelandConfig {
     corner_radius: number;
     show_media: boolean;
     show_visualizer: boolean;
+    hide_dock_in_fullscreen: boolean;
+    hide_visualizer_in_fullscreen: boolean;
     show_usage: boolean;
     show_tray_button: boolean;
     show_clock: boolean;
@@ -64,6 +94,8 @@ export interface RicelandConfig {
     antigravity_5h_limit: number;
     antigravity_7d_limit: number;
   };
+  control_center: ControlCenterConfig;
+  start_menu: StartMenuConfig;
   pinned_apps: PinnedApp[];
 }
 
@@ -90,6 +122,15 @@ export interface PresetInfo {
   border: string;
   accent: string;
   text: string;
+}
+
+export interface UpdateCheckResult {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  setup_name: string;
+  setup_url: string;
+  sums_url: string;
 }
 
 export interface SystemSnapshot {

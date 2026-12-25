@@ -1,16 +1,24 @@
+use std::ffi::{c_void, OsStr};
+use std::os::windows::ffi::OsStrExt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use windows::core::GUID;
+use riceland_core::CustomQuickToggle;
+use windows::core::{w, IUnknown, Interface, GUID, HRESULT, PCWSTR};
 use windows::Devices::Radios::{Radio, RadioKind, RadioState};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
-    eMultimedia, eRender, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
+    eCommunications, eConsole, eMultimedia, eRender, ERole, IMMDevice, IMMDeviceEnumerator,
+    MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
     COINIT_MULTITHREADED, STGM_READ,
+};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+    KEY_READ, KEY_WRITE, REG_BINARY, REG_DWORD, REG_VALUE_TYPE,
 };
 use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
 
@@ -21,6 +29,40 @@ const PKEY_DEVICE_FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY {
     fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
     pid: 14,
 };
+
+const CLSID_POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+const IID_POLICY_CONFIG: GUID = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8);
+
+const NIGHT_LIGHT_REG: PCWSTR = w!(
+    r"Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.bluelightreductionstate\windows.data.bluelightreduction.bluelightreductionstate"
+);
+const FOCUS_REG: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings");
+
+#[repr(C)]
+struct PolicyConfigVtbl {
+    query_interface: *const c_void,
+    add_ref: *const c_void,
+    release: unsafe extern "system" fn(*mut c_void) -> u32,
+    get_mix_format: *const c_void,
+    get_device_format: *const c_void,
+    reset_device_format: *const c_void,
+    set_device_format: *const c_void,
+    get_processing_period: *const c_void,
+    set_processing_period: *const c_void,
+    get_share_mode: *const c_void,
+    set_share_mode: *const c_void,
+    get_property_value: *const c_void,
+    set_property_value: *const c_void,
+    set_default_endpoint: unsafe extern "system" fn(*mut c_void, PCWSTR, ERole) -> HRESULT,
+    set_endpoint_visibility: *const c_void,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioOutputDevice {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+}
 
 #[derive(Debug, Clone)]
 pub struct AudioState {
@@ -40,9 +82,13 @@ impl Default for AudioState {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RadioStatus {
+pub struct SystemControlStatus {
     pub wifi_on: Option<bool>,
     pub bluetooth_on: Option<bool>,
+    pub night_light_on: bool,
+    pub focus_on: bool,
+    pub airplane_on: bool,
+    pub power_saver_on: bool,
 }
 
 fn get_default_audio_device() -> Option<IMMDevice> {
@@ -55,13 +101,24 @@ fn get_default_audio_device() -> Option<IMMDevice> {
     }
 }
 
+fn read_device_id(device: &IMMDevice) -> String {
+    unsafe {
+        if let Ok(pw) = device.GetId() {
+            let s = pw.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(pw.0 as *const c_void));
+            return s;
+        }
+    }
+    String::new()
+}
+
 fn read_device_name(device: &IMMDevice) -> String {
     unsafe {
         if let Ok(store) = device.OpenPropertyStore(STGM_READ) {
             if let Ok(val) = store.GetValue(&PKEY_DEVICE_FRIENDLY_NAME) {
                 if let Ok(pw) = PropVariantToStringAlloc(&val) {
                     let s = pw.to_string().unwrap_or_default();
-                    CoTaskMemFree(Some(pw.0 as *const core::ffi::c_void));
+                    CoTaskMemFree(Some(pw.0 as *const c_void));
                     let trimmed = s.trim();
                     if !trimmed.is_empty() {
                         if let Some(idx) = trimmed.find(" (") {
@@ -77,6 +134,74 @@ fn read_device_name(device: &IMMDevice) -> String {
         }
     }
     "Default Output".into()
+}
+
+pub fn list_audio_output_devices() -> Vec<AudioOutputDevice> {
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(enumerator): windows::core::Result<IMMDeviceEnumerator> =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+        else {
+            return out;
+        };
+        let default_id = enumerator
+            .GetDefaultAudioEndpoint(eRender, eMultimedia)
+            .ok()
+            .map(|d| read_device_id(&d))
+            .unwrap_or_default();
+        let Ok(coll) = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else {
+            return out;
+        };
+        let count = coll.GetCount().unwrap_or(0);
+        for i in 0..count {
+            if let Ok(dev) = coll.Item(i) {
+                let id = read_device_id(&dev);
+                if id.is_empty() {
+                    continue;
+                }
+                let name = read_device_name(&dev);
+                let is_default = id == default_id;
+                out.push(AudioOutputDevice {
+                    id,
+                    name,
+                    is_default,
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| {
+        b.is_default
+            .cmp(&a.is_default)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    out
+}
+
+pub fn set_default_audio_output(device_id: &str) -> bool {
+    let wide: Vec<u16> = OsStr::new(device_id)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let Ok(unk): windows::core::Result<IUnknown> =
+            CoCreateInstance(&CLSID_POLICY_CONFIG_CLIENT, None, CLSCTX_ALL)
+        else {
+            return false;
+        };
+        let mut raw: *mut c_void = std::ptr::null_mut();
+        if unk.query(&IID_POLICY_CONFIG, &mut raw).is_err() || raw.is_null() {
+            return false;
+        }
+        let vtbl = *(raw as *const *const PolicyConfigVtbl);
+        let mut ok = false;
+        for role in [eConsole, eMultimedia, eCommunications] {
+            if ((*vtbl).set_default_endpoint)(raw, PCWSTR(wide.as_ptr()), role).is_ok() {
+                ok = true;
+            }
+        }
+        ((*vtbl).release)(raw);
+        ok
+    }
 }
 
 pub fn read_audio_state() -> AudioState {
@@ -137,12 +262,184 @@ pub fn toggle_mute() -> AudioState {
     read_audio_state()
 }
 
-pub fn refresh_radio_status_async(shared: Arc<Mutex<RadioStatus>>) {
+fn read_night_light_bytes() -> Option<Vec<u8>> {
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, NIGHT_LIGHT_REG, 0, KEY_READ, &mut hkey).is_err() {
+            return None;
+        }
+        let mut size = 0u32;
+        let mut rtype = REG_VALUE_TYPE(0);
+        let ok = RegQueryValueExW(
+            hkey,
+            w!("Data"),
+            None,
+            Some(&mut rtype),
+            None,
+            Some(&mut size),
+        )
+        .is_ok()
+            && rtype == REG_BINARY
+            && size >= 24;
+        let out = if ok {
+            let mut buf = vec![0u8; size as usize];
+            if RegQueryValueExW(
+                hkey,
+                w!("Data"),
+                None,
+                Some(&mut rtype),
+                Some(buf.as_mut_ptr()),
+                Some(&mut size),
+            )
+            .is_ok()
+            {
+                Some(buf)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let _ = RegCloseKey(hkey);
+        out
+    }
+}
+
+fn is_night_light_enabled() -> bool {
+    read_night_light_bytes()
+        .map(|b| b.len() > 18 && b[18] == 0x15)
+        .unwrap_or(false)
+}
+
+fn toggle_night_light_registry() -> bool {
+    let Some(mut data) = read_night_light_bytes() else {
+        return false;
+    };
+    if data.len() < 41 {
+        return false;
+    }
+    let currently_on = data[18] == 0x15;
+    let next = if currently_on {
+        let mut v = vec![0u8; data.len().saturating_sub(2)];
+        let copy_head = 23.min(data.len()).min(v.len());
+        v[..copy_head].copy_from_slice(&data[..copy_head]);
+        if data.len() > 25 && v.len() > 23 {
+            let tail = (data.len() - 25).min(v.len() - 23);
+            v[23..23 + tail].copy_from_slice(&data[25..25 + tail]);
+        }
+        v[18] = 0x13;
+        v
+    } else {
+        let mut v = vec![0u8; data.len() + 2];
+        let copy_head = 23.min(data.len());
+        v[..copy_head].copy_from_slice(&data[..copy_head]);
+        v[23] = 0x10;
+        v[24] = 0x00;
+        if data.len() > 23 {
+            let tail = data.len() - 23;
+            v[25..25 + tail].copy_from_slice(&data[23..]);
+        }
+        v[18] = 0x15;
+        v
+    };
+    data = next;
+    for byte in &mut data[10..15] {
+        if *byte != 0xff {
+            *byte = byte.wrapping_add(1);
+            break;
+        }
+    }
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, NIGHT_LIGHT_REG, 0, KEY_WRITE, &mut hkey).is_err() {
+            return false;
+        }
+        let ok = RegSetValueExW(hkey, w!("Data"), 0, REG_BINARY, Some(&data)).is_ok();
+        let _ = RegCloseKey(hkey);
+        ok
+    }
+}
+
+fn is_focus_on() -> bool {
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, FOCUS_REG, 0, KEY_READ, &mut hkey).is_err() {
+            return false;
+        }
+        let mut val: u32 = 0;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let mut rtype = REG_VALUE_TYPE(0);
+        let on = RegQueryValueExW(
+            hkey,
+            w!("NOC_GLOBAL_SETTING_TOASTS_ENABLED"),
+            None,
+            Some(&mut rtype),
+            Some(&mut val as *mut u32 as *mut u8),
+            Some(&mut size),
+        )
+        .is_ok()
+            && rtype == REG_DWORD
+            && val == 0;
+        let _ = RegCloseKey(hkey);
+        on
+    }
+}
+
+fn toggle_focus_registry() -> bool {
+    let currently_on = is_focus_on();
+    let new_toasts_enabled: u32 = if currently_on { 1 } else { 0 };
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, FOCUS_REG, 0, KEY_WRITE, &mut hkey).is_err() {
+            return false;
+        }
+        let bytes = new_toasts_enabled.to_le_bytes();
+        let ok = RegSetValueExW(
+            hkey,
+            w!("NOC_GLOBAL_SETTING_TOASTS_ENABLED"),
+            0,
+            REG_DWORD,
+            Some(&bytes),
+        )
+        .is_ok();
+        let _ = RegCloseKey(hkey);
+        ok
+    }
+}
+
+fn read_system_status_once() -> SystemControlStatus {
+    let mut status = SystemControlStatus {
+        night_light_on: is_night_light_enabled(),
+        focus_on: is_focus_on(),
+        ..Default::default()
+    };
+    if let Ok(op) = Radio::GetRadiosAsync() {
+        if let Ok(radios) = op.get() {
+            let count = radios.Size().unwrap_or(0);
+            for i in 0..count {
+                if let Ok(r) = radios.GetAt(i) {
+                    if let (Ok(kind), Ok(st)) = (r.Kind(), r.State()) {
+                        let is_on = st == RadioState::On;
+                        if kind == RadioKind::WiFi {
+                            status.wifi_on = Some(is_on);
+                        } else if kind == RadioKind::Bluetooth {
+                            status.bluetooth_on = Some(is_on);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    status.airplane_on = status.wifi_on == Some(false) && status.bluetooth_on == Some(false);
+    status
+}
+
+pub fn refresh_system_status_async(shared: Arc<Mutex<SystemControlStatus>>) {
     std::thread::spawn(move || {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
-        let next = read_radio_status_once();
+        let next = read_system_status_once();
         let changed = if let Ok(mut guard) = shared.lock() {
             if *guard != next {
                 *guard = next;
@@ -162,31 +459,11 @@ pub fn refresh_radio_status_async(shared: Arc<Mutex<RadioStatus>>) {
     });
 }
 
-fn read_radio_status_once() -> RadioStatus {
-    let mut status = RadioStatus::default();
-    let Ok(op) = Radio::GetRadiosAsync() else {
-        return status;
-    };
-    let Ok(radios) = op.get() else {
-        return status;
-    };
-    let count = radios.Size().unwrap_or(0);
-    for i in 0..count {
-        if let Ok(r) = radios.GetAt(i) {
-            if let (Ok(kind), Ok(st)) = (r.Kind(), r.State()) {
-                let is_on = st == RadioState::On;
-                if kind == RadioKind::WiFi {
-                    status.wifi_on = Some(is_on);
-                } else if kind == RadioKind::Bluetooth {
-                    status.bluetooth_on = Some(is_on);
-                }
-            }
-        }
-    }
-    status
-}
-
-pub fn toggle_bluetooth_radio(shared: Arc<Mutex<RadioStatus>>) {
+fn toggle_radio_kind(
+    kind: RadioKind,
+    fallback_uri: &'static str,
+    shared: Arc<Mutex<SystemControlStatus>>,
+) {
     std::thread::spawn(move || {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -197,7 +474,7 @@ pub fn toggle_bluetooth_radio(shared: Arc<Mutex<RadioStatus>>) {
                 let count = radios.Size().unwrap_or(0);
                 for i in 0..count {
                     if let Ok(r) = radios.GetAt(i) {
-                        if r.Kind().ok() == Some(RadioKind::Bluetooth) {
+                        if r.Kind().ok() == Some(kind) {
                             let target = if r.State().ok() == Some(RadioState::On) {
                                 RadioState::Off
                             } else {
@@ -214,10 +491,10 @@ pub fn toggle_bluetooth_radio(shared: Arc<Mutex<RadioStatus>>) {
             }
         }
         if !toggled {
-            launch_app("ms-settings:bluetooth", "");
+            launch_app(fallback_uri, "");
         } else {
-            std::thread::sleep(Duration::from_millis(250));
-            let next = read_radio_status_once();
+            std::thread::sleep(Duration::from_millis(320));
+            let next = read_system_status_once();
             if let Ok(mut guard) = shared.lock() {
                 *guard = next;
             }
@@ -229,19 +506,114 @@ pub fn toggle_bluetooth_radio(shared: Arc<Mutex<RadioStatus>>) {
     });
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum QuickTileAction {
-    Wifi,
-    Bluetooth,
-    Display,
-    Sound,
+pub fn built_in_tile_label(id: &str) -> &'static str {
+    match id {
+        "wifi" => "Wi-Fi",
+        "bluetooth" => "Bluetooth",
+        "night_light" => "Night Light",
+        "focus" => "Focus",
+        "airplane" => "Airplane",
+        "power_saver" => "Energy Saver",
+        "snip" => "Screen Snip",
+        "project" => "Project",
+        "nearby_share" => "Nearby Share",
+        "accessibility" => "Accessibility",
+        _ => "Toggle",
+    }
 }
 
-pub fn trigger_quick_tile(action: QuickTileAction, radios: Arc<Mutex<RadioStatus>>) {
-    match action {
-        QuickTileAction::Bluetooth => toggle_bluetooth_radio(radios),
-        QuickTileAction::Wifi => launch_app("ms-settings:network-wifi", ""),
-        QuickTileAction::Display => launch_app("ms-settings:display", ""),
-        QuickTileAction::Sound => launch_app("ms-settings:sound", ""),
+pub fn tile_is_active(id: &str, status: &SystemControlStatus) -> bool {
+    match id {
+        "wifi" => status.wifi_on.unwrap_or(true),
+        "bluetooth" => status.bluetooth_on.unwrap_or(false),
+        "night_light" => status.night_light_on,
+        "focus" => status.focus_on,
+        "airplane" => status.airplane_on,
+        "power_saver" => status.power_saver_on,
+        _ => false,
+    }
+}
+
+pub fn tile_is_async_toggle(id: &str) -> bool {
+    matches!(id, "wifi" | "bluetooth" | "night_light" | "focus")
+}
+
+pub fn trigger_tile_by_id(
+    id: &str,
+    custom_toggles: &[CustomQuickToggle],
+    shared: Arc<Mutex<SystemControlStatus>>,
+) -> bool {
+    match id {
+        "wifi" => {
+            toggle_radio_kind(RadioKind::WiFi, "ms-settings:network-wifi", shared);
+            false
+        }
+        "bluetooth" => {
+            toggle_radio_kind(RadioKind::Bluetooth, "ms-settings:bluetooth", shared);
+            false
+        }
+        "night_light" => {
+            std::thread::spawn(move || {
+                if !toggle_night_light_registry() {
+                    launch_app("ms-settings:nightlight", "");
+                } else {
+                    std::thread::sleep(Duration::from_millis(120));
+                    let next = read_system_status_once();
+                    if let Ok(mut guard) = shared.lock() {
+                        *guard = next;
+                    }
+                    post_to_controller(WM_APP_WIDGETS_UPDATED);
+                }
+            });
+            false
+        }
+        "focus" => {
+            std::thread::spawn(move || {
+                if !toggle_focus_registry() {
+                    launch_app("ms-settings:quiethours", "");
+                } else {
+                    std::thread::sleep(Duration::from_millis(100));
+                    let next = read_system_status_once();
+                    if let Ok(mut guard) = shared.lock() {
+                        *guard = next;
+                    }
+                    post_to_controller(WM_APP_WIDGETS_UPDATED);
+                }
+            });
+            false
+        }
+        "airplane" => {
+            launch_app("ms-settings:network-airplanemode", "");
+            true
+        }
+        "power_saver" => {
+            launch_app("ms-settings:powersleep", "");
+            true
+        }
+        "snip" => {
+            launch_app("ms-screenclip:", "");
+            true
+        }
+        "project" => {
+            launch_app("DisplaySwitch.exe", "");
+            true
+        }
+        "nearby_share" => {
+            launch_app("ms-settings:crossdevice", "");
+            true
+        }
+        "accessibility" => {
+            launch_app("ms-settings:easeofaccess", "");
+            true
+        }
+        _ => {
+            if let Some(custom) = custom_toggles.iter().find(|t| t.id == id) {
+                if !custom.command.trim().is_empty() {
+                    launch_app(&custom.command, &custom.args);
+                }
+                return true;
+            }
+            false
+        }
     }
 }

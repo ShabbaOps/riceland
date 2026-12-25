@@ -273,7 +273,6 @@ pub struct InlineMediaRects {
     pub prev: D2D_RECT_F,
     pub play_pause: D2D_RECT_F,
     pub next: D2D_RECT_F,
-    pub expand: D2D_RECT_F,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -283,7 +282,7 @@ pub enum HoverWidget {
     MediaPrev,
     MediaPlayPause,
     MediaNext,
-    MediaExpand,
+    MediaPill,
     Usage,
     Tray,
     Clock,
@@ -332,10 +331,9 @@ pub fn compute_dock_layout(
 
     let start_w = (26.0 * scale_ratio).clamp(22.0, 32.0);
     let show_media_now = config.layout.show_media && media.active && max_width_dip >= 380.0;
-    let media_btn_w = (20.0 * scale_ratio).clamp(17.0, 24.0);
-    let media_expand_w = (16.0 * scale_ratio).clamp(14.0, 20.0);
+    let media_btn_w = (24.0 * scale_ratio).clamp(20.0, 28.0);
     let media_w = if show_media_now {
-        media_btn_w * 3.0 + media_expand_w + 6.0
+        media_btn_w * 3.0 + 12.0
     } else {
         0.0
     };
@@ -436,7 +434,7 @@ pub fn compute_dock_layout(
             right: x + media_w,
             bottom,
         };
-        let bx = x + 3.0;
+        let bx = x + 6.0;
         let prev = D2D_RECT_F {
             left: bx,
             top,
@@ -455,19 +453,12 @@ pub fn compute_dock_layout(
             right: play_pause.right + media_btn_w,
             bottom,
         };
-        let expand = D2D_RECT_F {
-            left: next.right,
-            top,
-            right: container.right - 3.0,
-            bottom,
-        };
         x = container.right;
         Some(InlineMediaRects {
             container,
             prev,
             play_pause,
             next,
-            expand,
         })
     } else {
         None
@@ -902,7 +893,7 @@ impl DockSurface {
                         HoverWidget::MediaPrev
                             | HoverWidget::MediaPlayPause
                             | HoverWidget::MediaNext
-                            | HoverWidget::MediaExpand
+                            | HoverWidget::MediaPill
                     );
                     let pill_rr = D2D1_ROUNDED_RECT {
                         rect: m.container,
@@ -950,7 +941,6 @@ impl DockSurface {
                         HoverWidget::MediaPrev => Some(m.prev),
                         HoverWidget::MediaPlayPause => Some(m.play_pause),
                         HoverWidget::MediaNext => Some(m.next),
-                        HoverWidget::MediaExpand => Some(m.expand),
                         _ => None,
                     };
                     if let Some(hr) = hovered_r {
@@ -1016,41 +1006,6 @@ impl DockSurface {
                             (m.next.left + m.next.right) * 0.5,
                             (m.next.top + m.next.bottom) * 0.5,
                             tb,
-                        );
-                        let ex_cx = (m.expand.left + m.expand.right) * 0.5;
-                        let ex_cy = (m.expand.top + m.expand.bottom) * 0.5;
-                        let eb = if is_card_open {
-                            accent_brush.as_ref().unwrap_or(tb)
-                        } else {
-                            tb
-                        };
-                        let dy_tip = if is_card_open { 2.0 } else { -2.0 };
-                        let dy_edge = -dy_tip;
-                        self.rt.DrawLine(
-                            D2D_POINT_2F {
-                                x: ex_cx - 3.0,
-                                y: ex_cy + dy_edge,
-                            },
-                            D2D_POINT_2F {
-                                x: ex_cx,
-                                y: ex_cy + dy_tip,
-                            },
-                            eb,
-                            1.5,
-                            &d2d.round_stroke,
-                        );
-                        self.rt.DrawLine(
-                            D2D_POINT_2F {
-                                x: ex_cx,
-                                y: ex_cy + dy_tip,
-                            },
-                            D2D_POINT_2F {
-                                x: ex_cx + 3.0,
-                                y: ex_cy + dy_edge,
-                            },
-                            eb,
-                            1.5,
-                            &d2d.round_stroke,
                         );
                     }
                 }

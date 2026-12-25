@@ -1,4 +1,5 @@
-use std::sync::{Arc, Mutex};
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
@@ -13,6 +14,12 @@ use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds};
 
 use crate::dock_window::{post_to_controller, WM_APP_WIDGETS_UPDATED};
 use crate::windows_tracker::launch_app;
+
+static DISMISSED_IDS: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
+
+fn dismissed_set() -> &'static Mutex<HashSet<u32>> {
+    DISMISSED_IDS.get_or_init(|| Mutex::new(HashSet::new()))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotificationItem {
@@ -48,7 +55,7 @@ pub fn start_notification_poller(shared: Arc<Mutex<NotificationState>>) {
             if changed {
                 post_to_controller(WM_APP_WIDGETS_UPDATED);
             }
-            std::thread::sleep(Duration::from_secs(6));
+            std::thread::sleep(Duration::from_secs(5));
         }
     });
 }
@@ -80,13 +87,15 @@ fn poll_notifications_once() -> NotificationState {
         };
     };
 
-    let mut items = Vec::new();
-    let count = list.Size().unwrap_or(0).min(12);
+    let mut live_ids = HashSet::new();
+    let mut raw_items = Vec::new();
+    let count = list.Size().unwrap_or(0).min(24);
     let toast_binding = KnownNotificationBindings::ToastGeneric().ok();
 
     for i in 0..count {
         let Ok(un) = list.GetAt(i) else { continue };
         let id = un.Id().unwrap_or(0);
+        live_ids.insert(id);
         let app_name = un
             .AppInfo()
             .and_then(|ai| ai.DisplayInfo())
@@ -122,7 +131,7 @@ fn poll_notifications_once() -> NotificationState {
         if title.is_empty() && body.is_empty() {
             title = "Notification".into();
         }
-        items.push(NotificationItem {
+        raw_items.push(NotificationItem {
             id,
             app_name,
             title,
@@ -130,13 +139,31 @@ fn poll_notifications_once() -> NotificationState {
         });
     }
 
+    let items = if let Ok(mut dismissed) = dismissed_set().lock() {
+        dismissed.retain(|id| live_ids.contains(id));
+        raw_items
+            .into_iter()
+            .filter(|it| !dismissed.contains(&it.id))
+            .collect()
+    } else {
+        raw_items
+    };
+
     NotificationState {
         access_allowed: true,
         items,
     }
 }
 
-pub fn dismiss_notification(id: u32) {
+pub fn dismiss_notification(id: u32, shared: Arc<Mutex<NotificationState>>) {
+    if let Ok(mut dismissed) = dismissed_set().lock() {
+        dismissed.insert(id);
+    }
+    if let Ok(mut guard) = shared.lock() {
+        guard.items.retain(|it| it.id != id);
+    }
+    post_to_controller(WM_APP_WIDGETS_UPDATED);
+
     std::thread::spawn(move || {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -151,13 +178,30 @@ pub fn dismiss_notification(id: u32) {
     });
 }
 
-pub fn clear_all_notifications() {
+pub fn clear_all_notifications(shared: Arc<Mutex<NotificationState>>) {
+    let ids: Vec<u32> = if let Ok(mut guard) = shared.lock() {
+        let collected: Vec<u32> = guard.items.iter().map(|it| it.id).collect();
+        guard.items.clear();
+        collected
+    } else {
+        Vec::new()
+    };
+    if let Ok(mut dismissed) = dismissed_set().lock() {
+        for id in &ids {
+            dismissed.insert(*id);
+        }
+    }
+    post_to_controller(WM_APP_WIDGETS_UPDATED);
+
     std::thread::spawn(move || {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
         if let Ok(listener) = UserNotificationListener::Current() {
             let _ = listener.ClearNotifications();
+            for id in ids {
+                let _ = listener.RemoveNotification(id);
+            }
         }
         unsafe {
             CoUninitialize();

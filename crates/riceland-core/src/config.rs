@@ -81,6 +81,10 @@ pub struct LayoutConfig {
     #[serde(default = "default_true")]
     pub show_visualizer: bool,
     #[serde(default = "default_true")]
+    pub hide_dock_in_fullscreen: bool,
+    #[serde(default = "default_true")]
+    pub hide_visualizer_in_fullscreen: bool,
+    #[serde(default = "default_true")]
     pub show_usage: bool,
     #[serde(default = "default_true")]
     pub show_tray_button: bool,
@@ -137,6 +141,8 @@ impl Default for LayoutConfig {
             corner_radius: default_corner_radius(),
             show_media: true,
             show_visualizer: true,
+            hide_dock_in_fullscreen: true,
+            hide_visualizer_in_fullscreen: true,
             show_usage: true,
             show_tray_button: true,
             show_clock: true,
@@ -270,6 +276,181 @@ impl Default for UsageBudgetsConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PanelBlock {
+    Controls,
+    Notifications,
+    Calendar,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PanelLayoutMode {
+    Stack,
+    Grid2x2,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ControlCenterLayoutConfig {
+    #[serde(default = "default_panel_layout_mode")]
+    pub mode: PanelLayoutMode,
+    #[serde(default = "default_stack_order")]
+    pub stack_order: Vec<PanelBlock>,
+    #[serde(default = "default_grid_left")]
+    pub grid_left: Vec<PanelBlock>,
+    #[serde(default = "default_grid_right")]
+    pub grid_right: Vec<PanelBlock>,
+}
+
+fn default_panel_layout_mode() -> PanelLayoutMode {
+    PanelLayoutMode::Grid2x2
+}
+
+fn default_stack_order() -> Vec<PanelBlock> {
+    vec![
+        PanelBlock::Calendar,
+        PanelBlock::Notifications,
+        PanelBlock::Controls,
+    ]
+}
+
+fn default_grid_left() -> Vec<PanelBlock> {
+    vec![PanelBlock::Calendar, PanelBlock::Controls]
+}
+
+fn default_grid_right() -> Vec<PanelBlock> {
+    vec![PanelBlock::Notifications]
+}
+
+impl Default for ControlCenterLayoutConfig {
+    fn default() -> Self {
+        Self {
+            mode: default_panel_layout_mode(),
+            stack_order: default_stack_order(),
+            grid_left: default_grid_left(),
+            grid_right: default_grid_right(),
+        }
+    }
+}
+
+impl ControlCenterLayoutConfig {
+    pub fn normalized_stack(&self) -> Vec<PanelBlock> {
+        let mut out = Vec::with_capacity(3);
+        for &b in &self.stack_order {
+            if !out.contains(&b) {
+                out.push(b);
+            }
+        }
+        for b in [
+            PanelBlock::Calendar,
+            PanelBlock::Notifications,
+            PanelBlock::Controls,
+        ] {
+            if !out.contains(&b) {
+                out.push(b);
+            }
+        }
+        out
+    }
+
+    pub fn normalized_grid(&self) -> (Vec<PanelBlock>, Vec<PanelBlock>) {
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        for &b in &self.grid_left {
+            if !left.contains(&b) && left.len() < 2 {
+                left.push(b);
+            }
+        }
+        for &b in &self.grid_right {
+            if !left.contains(&b) && !right.contains(&b) && right.len() < 2 {
+                right.push(b);
+            }
+        }
+        for b in [
+            PanelBlock::Calendar,
+            PanelBlock::Controls,
+            PanelBlock::Notifications,
+        ] {
+            if !left.contains(&b) && !right.contains(&b) {
+                if left.len() < 2 {
+                    left.push(b);
+                } else {
+                    right.push(b);
+                }
+            }
+        }
+        if left.is_empty() && right.len() >= 2 {
+            if let Some(moved) = right.pop() {
+                left.push(moved);
+            }
+        }
+        if right.is_empty() && left.len() >= 2 {
+            if let Some(moved) = left.pop() {
+                right.push(moved);
+            }
+        }
+        (left, right)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomQuickToggle {
+    pub id: String,
+    pub label: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ControlCenterConfig {
+    #[serde(default)]
+    pub layout: ControlCenterLayoutConfig,
+    #[serde(default = "default_enabled_tiles")]
+    pub enabled_tiles: Vec<String>,
+    #[serde(default)]
+    pub custom_toggles: Vec<CustomQuickToggle>,
+}
+
+fn default_enabled_tiles() -> Vec<String> {
+    vec![
+        "wifi".into(),
+        "bluetooth".into(),
+        "night_light".into(),
+        "focus".into(),
+        "snip".into(),
+        "project".into(),
+    ]
+}
+
+impl Default for ControlCenterConfig {
+    fn default() -> Self {
+        Self {
+            layout: ControlCenterLayoutConfig::default(),
+            enabled_tiles: default_enabled_tiles(),
+            custom_toggles: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StartMenuConfig {
+    #[serde(default = "default_true")]
+    pub replace_win_key: bool,
+    #[serde(default)]
+    pub pinned_apps: Vec<String>,
+}
+
+impl Default for StartMenuConfig {
+    fn default() -> Self {
+        Self {
+            replace_win_key: true,
+            pinned_apps: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default = "default_true")]
@@ -278,6 +459,8 @@ pub struct Config {
     pub hide_native_taskbar: bool,
     #[serde(default = "default_true")]
     pub follow_windows_settings: bool,
+    #[serde(default = "default_true")]
+    pub auto_update: bool,
     #[serde(default)]
     pub multi_monitor: MultiMonitorConfig,
     #[serde(default)]
@@ -286,6 +469,10 @@ pub struct Config {
     pub appearance: AppearanceConfig,
     #[serde(default)]
     pub usage_budgets: UsageBudgetsConfig,
+    #[serde(default)]
+    pub control_center: ControlCenterConfig,
+    #[serde(default)]
+    pub start_menu: StartMenuConfig,
     #[serde(default = "default_pinned_apps")]
     pub pinned_apps: Vec<PinnedApp>,
 }
@@ -296,10 +483,13 @@ impl Default for Config {
             enabled: true,
             hide_native_taskbar: true,
             follow_windows_settings: true,
+            auto_update: true,
             multi_monitor: MultiMonitorConfig::default(),
             layout: LayoutConfig::default(),
             appearance: AppearanceConfig::default(),
             usage_budgets: UsageBudgetsConfig::default(),
+            control_center: ControlCenterConfig::default(),
+            start_menu: StartMenuConfig::default(),
             pinned_apps: default_pinned_apps(),
         }
     }

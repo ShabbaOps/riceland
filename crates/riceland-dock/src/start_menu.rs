@@ -157,10 +157,27 @@ fn collect_apps_folder(seen: &mut HashSet<String>, out: &mut Vec<StartAppEntry>)
     }
 }
 
-pub fn filter_start_apps<'a>(apps: &'a [StartAppEntry], query: &str) -> Vec<&'a StartAppEntry> {
+pub fn filter_start_apps<'a>(
+    apps: &'a [StartAppEntry],
+    query: &str,
+    pinned_apps: &[String],
+) -> Vec<&'a StartAppEntry> {
+    let pin_rank = |app: &StartAppEntry| -> Option<usize> {
+        pinned_apps.iter().position(|p| {
+            p.eq_ignore_ascii_case(&app.lnk_path) || p.eq_ignore_ascii_case(&app.name)
+        })
+    };
+
     let q = query.trim().to_lowercase();
     if q.is_empty() {
-        return apps.iter().collect();
+        let mut all: Vec<&'a StartAppEntry> = apps.iter().collect();
+        all.sort_by(|a, b| match (pin_rank(a), pin_rank(b)) {
+            (Some(pa), Some(pb)) => pa.cmp(&pb),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => a.name_lower.cmp(&b.name_lower),
+        });
+        return all;
     }
 
     let mut scored: Vec<(u8, &'a StartAppEntry)> = Vec::new();
@@ -175,6 +192,12 @@ pub fn filter_start_apps<'a>(apps: &'a [StartAppEntry], query: &str) -> Vec<&'a 
     }
     scored.sort_by(|a, b| {
         a.0.cmp(&b.0)
+            .then_with(|| match (pin_rank(a.1), pin_rank(b.1)) {
+                (Some(pa), Some(pb)) => pa.cmp(&pb),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            })
             .then_with(|| a.1.name_lower.cmp(&b.1.name_lower))
     });
     scored.into_iter().map(|(_, a)| a).collect()

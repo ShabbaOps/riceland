@@ -222,6 +222,7 @@ pub fn has_fullscreen_window_on_monitor(
     all_windows.iter().any(|w| {
         w.is_foreground
             && !w.is_minimized
+            && !w.is_maximized
             && w.hmonitor == monitor_hmonitor
             && w.rect.left <= monitor_rect.left
             && w.rect.top <= monitor_rect.top

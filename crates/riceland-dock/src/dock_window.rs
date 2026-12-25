@@ -5,10 +5,10 @@ use std::os::windows::ffi::OsStrExt;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use riceland_core::{
-    Alignment, Config, EffectiveSettings, UsageBudgetsConfig, WindowsTaskbarSettings,
+    Alignment, Config, EffectiveSettings, PinnedApp, UsageBudgetsConfig, WindowsTaskbarSettings,
 };
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -18,30 +18,34 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, ReleaseCapture, SetCapture, TrackMouseEvent, UnregisterHotKey, MOD_ALT,
-    MOD_CONTROL, MOD_SHIFT, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_DOWN, VK_ESCAPE, VK_LEFT,
-    VK_RETURN, VK_RIGHT, VK_SPACE, VK_UP,
+    RegisterHotKey, ReleaseCapture, SendInput, SetCapture, TrackMouseEvent, UnregisterHotKey,
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_SHIFT,
+    TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_DOWN, VK_ESCAPE, VK_F24, VK_LEFT, VK_LWIN, VK_RETURN,
+    VK_RIGHT, VK_RWIN, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    FindWindowW, GetCursorPos, GetWindowRect, IsWindowVisible, KillTimer, LoadCursorW,
-    PostMessageW, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetTimer, SetWindowPos,
-    ShowWindow, TrackPopupMenu, CS_HREDRAW, CS_VREDRAW, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY,
-    EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE, EVENT_SYSTEM_FOREGROUND,
-    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST,
-    IDC_ARROW, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    SW_HIDE, SW_SHOWNORMAL, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, WA_INACTIVE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_ACTIVATE,
-    WM_APP, WM_CHAR, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_KEYDOWN,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    AppendMenuW, CallNextHookEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
+    DestroyWindow, FindWindowW, GetCursorPos, GetWindowRect, IsIconic, IsWindowVisible, KillTimer,
+    LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetTimer,
+    SetWindowPos, SetWindowsHookExW, ShowWindow, TrackPopupMenu, UnhookWindowsHookEx, CS_HREDRAW,
+    CS_VREDRAW, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE,
+    EVENT_OBJECT_NAMECHANGE, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
+    EVENT_SYSTEM_MINIMIZESTART, HHOOK, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW,
+    KBDLLHOOKSTRUCT, LLKHF_INJECTED, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOWNORMAL, TPM_BOTTOMALIGN,
+    TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WA_INACTIVE, WH_KEYBOARD_LL,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE,
+    WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
+    WM_PAINT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::control_center::{
-    adjust_volume_delta, read_audio_state, refresh_radio_status_async, set_master_volume,
-    toggle_mute, trigger_quick_tile, AudioState, QuickTileAction, RadioStatus,
+    adjust_volume_delta, list_audio_output_devices, read_audio_state, refresh_system_status_async,
+    set_default_audio_output, set_master_volume, tile_is_async_toggle, toggle_mute,
+    trigger_tile_by_id, AudioOutputDevice, AudioState, SystemControlStatus,
 };
 use crate::icons::IconCache;
 use crate::media::{
@@ -52,9 +56,7 @@ use crate::notifications::{
     clear_all_notifications, dismiss_notification, open_notification_access_settings,
     open_windows_action_center, start_notification_poller, NotificationState,
 };
-use crate::panels_ui::{
-    MediaCardHover, MediaCardSurface, StartMenuSurface, TooltipSurface, UnifiedCenterSurface,
-};
+use crate::panels_ui::{MediaCardHover, MediaCardSurface, StartMenuSurface};
 use crate::renderer::{
     apply_window_backdrop, compute_dock_layout, rect_contains, ActivePanel, D2DContext,
     DockLayoutMetrics, DockSurface, HoverWidget, TrayPopoverSurface, UsagePopoverSurface,
@@ -72,22 +74,27 @@ use crate::tray::{
     IDM_SETTINGS, IDM_TOGGLE, WM_TRAY_ICON,
 };
 use crate::tray_apps::{
-    activate_tray_app, collect_running_tray_apps, terminate_tray_app, TrayAppItem,
+    activate_tray_app, collect_running_tray_apps, open_native_tray_focus, terminate_tray_app,
+    TrayAppItem,
 };
+use crate::unified_ui::{compute_unified_layout, UnifiedCenterSurface, UnifiedLayout};
+use crate::updater::start_auto_updater;
 use crate::usage::{start_usage_poller, ToolUsage};
 use crate::visualizer::{
     present_psp_bars_layered, start_visualizer_thread, CachedLayeredDib, SpectrumState,
 };
+use crate::window_preview::{PreviewHit, WindowPreviewSurface};
 use crate::windows_tracker::{
     activate_or_toggle_item, build_dock_items_for_monitor, close_item_windows,
     enumerate_user_windows, has_fullscreen_window_on_monitor, launch_app, make_pinned_from_item,
-    DockItem,
+    DockItem, TrackedWindow,
 };
 
 pub const WM_APP_CONFIG_CHANGED: u32 = WM_APP + 20;
 pub const WM_APP_WIN_SETTINGS_CHANGED: u32 = WM_APP + 21;
 pub const WM_APP_WIN_EVENT: u32 = WM_APP + 22;
 pub const WM_APP_WIDGETS_UPDATED: u32 = WM_APP + 23;
+pub const WM_APP_TOGGLE_START_MENU: u32 = WM_APP + 24;
 
 const HOTKEY_TOGGLE_DOCK: i32 = 1;
 const HOTKEY_START_MENU: i32 = 2;
@@ -99,6 +106,7 @@ const TIMER_HOVER_EXPAND: usize = 4;
 const TIMER_TASKBAR_GUARD: usize = 6;
 const TIMER_MEDIA_TICK: usize = 7;
 const TIMER_VIZ: usize = 8;
+const TIMER_UNIFIED_ANIM: usize = 9;
 
 const CTX_FOCUS: u32 = 2001;
 const CTX_NEW_INSTANCE: u32 = 2002;
@@ -113,6 +121,15 @@ const CTX_TOGGLE_VIZ: u32 = 2011;
 
 const TRAY_CTX_OPEN: u32 = 3001;
 const TRAY_CTX_KILL: u32 = 3002;
+const TRAY_CTX_NATIVE: u32 = 3003;
+
+const START_CTX_OPEN: u32 = 4001;
+const START_CTX_PIN_START: u32 = 4002;
+const START_CTX_PIN_DOCK: u32 = 4003;
+
+static WIN_KEY_REPLACE_ENABLED: AtomicBool = AtomicBool::new(true);
+static WIN_KEY_DOWN: AtomicBool = AtomicBool::new(false);
+static WIN_KEY_USED_COMBO: AtomicBool = AtomicBool::new(false);
 
 struct UsagePopover {
     hwnd: HWND,
@@ -148,6 +165,7 @@ struct StartMenuPopup {
     selected_index: usize,
     hover_power: Option<PowerAction>,
     confirm_power: Option<PowerAction>,
+    last_deactivated: Option<Instant>,
     scale: f32,
     last_w_px: i32,
     last_h_px: i32,
@@ -159,8 +177,14 @@ struct UnifiedCenterPopup {
     visible: bool,
     owner_dock_key: Option<isize>,
     audio: AudioState,
+    audio_devices: Vec<AudioOutputDevice>,
+    audio_picker_open: bool,
+    hover_audio_device: Option<String>,
     dragging_volume: bool,
-    hover_tile: Option<QuickTileAction>,
+    hover_tile: Option<String>,
+    pending_tiles: HashMap<String, Instant>,
+    pressed_tile: Option<(String, Instant)>,
+    layout: UnifiedLayout,
     scroll_offset: usize,
     month_offset: i32,
     scale: f32,
@@ -180,11 +204,19 @@ struct MediaCardPopup {
     last_h_px: i32,
 }
 
-struct HoverTooltipPopup {
+struct WindowPreviewPopup {
     hwnd: HWND,
-    surface: Option<TooltipSurface>,
+    surface: Option<WindowPreviewSurface>,
     visible: bool,
-    text: String,
+    owner_dock_key: Option<isize>,
+    item_key: String,
+    windows: Vec<TrackedWindow>,
+    hover: PreviewHit,
+    tracking_mouse: bool,
+    hide_deadline: Option<Instant>,
+    scale: f32,
+    w_dip: f32,
+    h_dip: f32,
     last_anchor_x: i32,
     last_w_px: i32,
     last_h_px: i32,
@@ -219,6 +251,7 @@ pub(crate) struct DockInstance {
     visible_on_screen: bool,
     is_expanded: bool,
     expand_progress: f32,
+    has_fullscreen_app: bool,
     is_fullscreen_hidden: bool,
     collapse_deadline: Option<Instant>,
 }
@@ -237,13 +270,16 @@ pub struct AppState {
     start_menu: Option<StartMenuPopup>,
     unified_center: Option<UnifiedCenterPopup>,
     media_card: Option<MediaCardPopup>,
-    tooltip: Option<HoverTooltipPopup>,
+    window_preview: Option<WindowPreviewPopup>,
     visualizer: Option<VisualizerOverlay>,
     start_apps: Arc<Mutex<Vec<StartAppEntry>>>,
-    radio_status: Arc<Mutex<RadioStatus>>,
+    system_status: Arc<Mutex<SystemControlStatus>>,
     viz_state: Arc<Mutex<SpectrumState>>,
     viz_enabled: Arc<AtomicBool>,
+    auto_update_enabled: Arc<AtomicBool>,
     viz_timer_running: bool,
+    unified_anim_running: bool,
+    pub kb_hook: Option<HHOOK>,
     pub event_hooks: Vec<HWINEVENTHOOK>,
     pub anim_running: bool,
     pub last_anim_tick: Instant,
@@ -285,11 +321,16 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
     let usage_budgets = Arc::new(Mutex::new(config.usage_budgets.clone()));
     let notif_state = Arc::new(Mutex::new(NotificationState::default()));
     let start_apps = Arc::new(Mutex::new(Vec::new()));
-    let radio_status = Arc::new(Mutex::new(RadioStatus::default()));
+    let system_status = Arc::new(Mutex::new(SystemControlStatus::default()));
     let viz_state = Arc::new(Mutex::new(SpectrumState::default()));
     let viz_enabled = Arc::new(AtomicBool::new(
         config.enabled && config.layout.show_visualizer,
     ));
+    let auto_update_enabled = Arc::new(AtomicBool::new(config.auto_update));
+    WIN_KEY_REPLACE_ENABLED.store(
+        config.enabled && config.start_menu.replace_win_key,
+        Ordering::Relaxed,
+    );
 
     let start_apps_bg = start_apps.clone();
     std::thread::spawn(move || {
@@ -307,7 +348,7 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             windows::Win32::System::Com::CoUninitialize();
         }
     });
-    refresh_radio_status_async(radio_status.clone());
+    refresh_system_status_async(system_status.clone());
 
     unsafe {
         let hinstance = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
@@ -325,7 +366,7 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             (w!("RicelandStartMenuClass"), start_menu_wndproc),
             (w!("RicelandUnifiedCenterClass"), unified_center_wndproc),
             (w!("RicelandMediaCardClass"), media_card_wndproc),
-            (w!("RicelandTooltipClass"), popover_wndproc),
+            (w!("RicelandWindowPreviewClass"), window_preview_wndproc),
             (w!("RicelandVisualizerClass"), popover_wndproc),
         ] {
             let cls = WNDCLASSEXW {
@@ -437,11 +478,13 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             selected_index: 0,
             hover_power: None,
             confirm_power: None,
+            last_deactivated: None,
             scale: 1.0,
             last_w_px: 0,
             last_h_px: 0,
         });
 
+        let init_unified_layout = compute_unified_layout(&config, &[], false);
         let unified_center = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             w!("RicelandUnifiedCenterClass"),
@@ -449,8 +492,8 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             WS_POPUP,
             0,
             0,
-            336,
-            504,
+            init_unified_layout.width_dip.round() as i32,
+            init_unified_layout.height_dip.round() as i32,
             None,
             None,
             hinstance,
@@ -459,12 +502,25 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
         .ok()
         .map(|hwnd| UnifiedCenterPopup {
             hwnd,
-            surface: UnifiedCenterSurface::new(&d2d, hwnd, 336, 504, 96).ok(),
+            surface: UnifiedCenterSurface::new(
+                &d2d,
+                hwnd,
+                init_unified_layout.width_dip.round() as u32,
+                init_unified_layout.height_dip.round() as u32,
+                96,
+            )
+            .ok(),
             visible: false,
             owner_dock_key: None,
             audio: AudioState::default(),
+            audio_devices: Vec::new(),
+            audio_picker_open: false,
+            hover_audio_device: None,
             dragging_volume: false,
             hover_tile: None,
+            pending_tiles: HashMap::new(),
+            pressed_tile: None,
+            layout: init_unified_layout,
             scroll_offset: 0,
             month_offset: 0,
             scale: 1.0,
@@ -499,26 +555,34 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             last_h_px: 0,
         });
 
-        let tooltip = CreateWindowExW(
+        let window_preview = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            w!("RicelandTooltipClass"),
-            w!("Riceland Tooltip"),
+            w!("RicelandWindowPreviewClass"),
+            w!("Riceland Window Preview"),
             WS_POPUP,
             0,
             0,
-            120,
-            26,
+            224,
+            168,
             None,
             None,
             hinstance,
             None,
         )
         .ok()
-        .map(|hwnd| HoverTooltipPopup {
+        .map(|hwnd| WindowPreviewPopup {
             hwnd,
-            surface: TooltipSurface::new(&d2d, hwnd, 120, 26, 96).ok(),
+            surface: WindowPreviewSurface::new(&d2d, hwnd, 224, 168, 96).ok(),
             visible: false,
-            text: String::new(),
+            owner_dock_key: None,
+            item_key: String::new(),
+            windows: Vec::new(),
+            hover: PreviewHit::None,
+            tracking_mouse: false,
+            hide_deadline: None,
+            scale: 1.0,
+            w_dip: 224.0,
+            h_dip: 168.0,
             last_anchor_x: 0,
             last_w_px: 0,
             last_h_px: 0,
@@ -569,6 +633,9 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             }
         }
 
+        let kb_hook =
+            SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), hinstance, 0).ok();
+
         let state = AppState {
             controller_hwnd,
             d2d,
@@ -583,13 +650,16 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             start_menu,
             unified_center,
             media_card,
-            tooltip,
+            window_preview,
             visualizer,
             start_apps,
-            radio_status,
+            system_status,
             viz_state: viz_state.clone(),
             viz_enabled: viz_enabled.clone(),
+            auto_update_enabled: auto_update_enabled.clone(),
             viz_timer_running: false,
+            unified_anim_running: false,
+            kb_hook,
             event_hooks: hooks,
             anim_running: false,
             last_anim_tick: Instant::now(),
@@ -606,6 +676,7 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
         start_usage_poller(usage_state, usage_budgets);
         start_notification_poller(notif_state);
         start_visualizer_thread(viz_state, viz_enabled);
+        start_auto_updater(auto_update_enabled);
 
         let _ = RegisterHotKey(
             controller_hwnd,
@@ -634,6 +705,63 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
 
         Ok(controller_hwnd)
     }
+}
+
+unsafe extern "system" fn low_level_keyboard_proc(
+    code: i32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if code >= 0 && WIN_KEY_REPLACE_ENABLED.load(Ordering::Relaxed) {
+        let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+        if (kb.flags.0 & LLKHF_INJECTED.0) == 0 {
+            let msg = wparam.0 as u32;
+            let vk = kb.vkCode as u16;
+            let is_win = vk == VK_LWIN.0 || vk == VK_RWIN.0;
+            match msg {
+                WM_KEYDOWN | WM_SYSKEYDOWN => {
+                    if is_win {
+                        if !WIN_KEY_DOWN.swap(true, Ordering::SeqCst) {
+                            WIN_KEY_USED_COMBO.store(false, Ordering::SeqCst);
+                        }
+                    } else if WIN_KEY_DOWN.load(Ordering::SeqCst) {
+                        WIN_KEY_USED_COMBO.store(true, Ordering::SeqCst);
+                    }
+                }
+                WM_KEYUP | WM_SYSKEYUP
+                    if is_win
+                        && WIN_KEY_DOWN.swap(false, Ordering::SeqCst)
+                        && !WIN_KEY_USED_COMBO.load(Ordering::SeqCst) =>
+                {
+                    let inputs = [
+                        INPUT {
+                            r#type: INPUT_KEYBOARD,
+                            Anonymous: INPUT_0 {
+                                ki: KEYBDINPUT {
+                                    wVk: VK_F24,
+                                    ..Default::default()
+                                },
+                            },
+                        },
+                        INPUT {
+                            r#type: INPUT_KEYBOARD,
+                            Anonymous: INPUT_0 {
+                                ki: KEYBDINPUT {
+                                    wVk: VK_F24,
+                                    dwFlags: KEYEVENTF_KEYUP,
+                                    ..Default::default()
+                                },
+                            },
+                        },
+                    ];
+                    let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+                    post_to_controller(WM_APP_TOGGLE_START_MENU);
+                }
+                _ => {}
+            }
+        }
+    }
+    CallNextHookEx(HHOOK::default(), code, wparam, lparam)
 }
 
 unsafe extern "system" fn win_event_callback(
@@ -672,8 +800,8 @@ impl AppState {
             .unwrap_or_default()
     }
 
-    fn current_radios(&self) -> RadioStatus {
-        self.radio_status
+    fn current_system_status(&self) -> SystemControlStatus {
+        self.system_status
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default()
@@ -747,7 +875,7 @@ impl AppState {
     }
 
     fn hide_all_popovers(&mut self) {
-        self.hide_hover_tooltip();
+        self.hide_window_preview();
         self.hide_usage_popover();
         self.hide_tray_popover();
         self.hide_start_menu();
@@ -755,99 +883,100 @@ impl AppState {
         self.hide_media_card();
     }
 
-    fn hide_hover_tooltip(&mut self) {
-        if let Some(tt) = self.tooltip.as_mut() {
-            if tt.visible {
-                tt.visible = false;
-                tt.text.clear();
+    fn hide_window_preview(&mut self) {
+        if let Some(wp) = self.window_preview.as_mut() {
+            wp.hide_deadline = None;
+            if wp.visible {
+                wp.visible = false;
+                wp.item_key.clear();
+                wp.windows.clear();
+                wp.hover = PreviewHit::None;
+                wp.tracking_mouse = false;
+                wp.owner_dock_key = None;
+                if let Some(surf) = wp.surface.as_mut() {
+                    surf.clear_thumbnails();
+                }
                 unsafe {
-                    let _ = ShowWindow(tt.hwnd, SW_HIDE);
+                    let _ = ShowWindow(wp.hwnd, SW_HIDE);
                 }
             }
         }
     }
 
-    fn update_hover_tooltip(&mut self, dock_key: isize) {
+    fn update_window_preview(&mut self, dock_key: isize) {
         if self.any_popover_visible() || self.menu_open {
-            self.hide_hover_tooltip();
+            self.hide_window_preview();
             return;
         }
-        let media = self.current_media();
-        let target: Option<(MonitorInfo, i32, i32, String)> =
+        let target: Option<(MonitorInfo, i32, i32, String, Vec<TrackedWindow>)> =
             self.docks.get(&dock_key).and_then(|dock| {
-                if !dock.is_expanded || dock.expand_progress < 0.95 {
+                if !dock.is_expanded || dock.expand_progress < 0.92 {
+                    return None;
+                }
+                let idx = dock.hover_index?;
+                let slot = dock.layout.slots.get(idx)?;
+                let item = dock.items.get(idx)?;
+                if item.windows.is_empty() {
                     return None;
                 }
                 let scale = dock.monitor.scale;
-                if let Some(idx) = dock.hover_index {
-                    let slot = dock.layout.slots.get(idx)?;
-                    let item = dock.items.get(idx)?;
-                    let label = if !item.name.is_empty() {
-                        item.name.clone()
-                    } else {
-                        item.key.clone()
-                    };
-                    let cx = dock.last_x_px
-                        + (((slot.rect.left + slot.rect.right) * 0.5) * scale).round() as i32;
-                    return Some((dock.monitor.clone(), cx, dock.last_y_px, label));
-                }
-                let (rect, label) = match dock.hover_widget {
-                    HoverWidget::Start => {
-                        (dock.layout.start_rect, "Start (Ctrl+Alt+Space)".to_string())
-                    }
-                    HoverWidget::MediaPrev
-                    | HoverWidget::MediaPlayPause
-                    | HoverWidget::MediaNext
-                    | HoverWidget::MediaExpand => {
-                        let m = dock.layout.media.as_ref()?;
-                        let lbl = if media.title.is_empty() {
-                            "Now Playing".to_string()
-                        } else if media.artist.is_empty() {
-                            media.title.clone()
-                        } else {
-                            format!("{} — {}", media.title, media.artist)
-                        };
-                        (m.container, lbl)
-                    }
-                    HoverWidget::Usage => (dock.layout.usage_rect?, "AI Usage Limits".to_string()),
-                    HoverWidget::Tray => (dock.layout.tray_rect?, "System Tray".to_string()),
-                    HoverWidget::Clock => (
-                        dock.layout.clock_rect?,
-                        "Control & Notifications (Scroll: Vol)".to_string(),
-                    ),
-                    HoverWidget::None => return None,
-                };
-                let cx = dock.last_x_px + (((rect.left + rect.right) * 0.5) * scale).round() as i32;
-                Some((dock.monitor.clone(), cx, dock.last_y_px, label))
+                let cx = dock.last_x_px
+                    + (((slot.rect.left + slot.rect.right) * 0.5) * scale).round() as i32;
+                Some((
+                    dock.monitor.clone(),
+                    cx,
+                    dock.last_y_px,
+                    item.key.clone(),
+                    item.windows.clone(),
+                ))
             });
 
-        let Some((mon, anchor_x_px, dock_y_px, label)) = target else {
-            self.hide_hover_tooltip();
+        let Some((mon, anchor_x_px, dock_y_px, item_key, windows)) = target else {
+            if let Some(wp) = self.window_preview.as_mut() {
+                if wp.visible && wp.hide_deadline.is_none() {
+                    wp.hide_deadline = Some(Instant::now() + Duration::from_millis(220));
+                }
+            }
             return;
         };
 
         let scale = mon.scale;
-        let w_dip = TooltipSurface::compute_width_dip(&label);
-        let h_dip = TooltipSurface::H_DIP;
+        let (w_dip, h_dip) = WindowPreviewSurface::compute_size_dip(windows.len());
         let w_px = (w_dip * scale).round() as i32;
         let h_px = (h_dip * scale).round() as i32;
         let x_px = (anchor_x_px - w_px / 2).clamp(
             mon.rect.left + 8,
             (mon.rect.right - w_px - 8).max(mon.rect.left),
         );
-        let gap_px = (6.0 * scale).round() as i32;
+        let gap_px = (8.0 * scale).round() as i32;
         let y_px = (dock_y_px - h_px - gap_px).max(mon.rect.top + 8);
 
-        if let Some(tt) = self.tooltip.as_mut() {
-            if tt.visible && tt.text == label && (tt.last_anchor_x - anchor_x_px).abs() <= 2 {
+        if let Some(wp) = self.window_preview.as_mut() {
+            wp.hide_deadline = None;
+            let same_windows = wp.visible
+                && wp.item_key == item_key
+                && wp.windows.len() == windows.len()
+                && wp
+                    .windows
+                    .iter()
+                    .zip(windows.iter())
+                    .all(|(a, b)| a.hwnd == b.hwnd && a.title == b.title)
+                && (wp.last_anchor_x - anchor_x_px).abs() <= 2;
+            if same_windows {
                 return;
             }
-            let size_changed = w_px != tt.last_w_px || h_px != tt.last_h_px;
-            tt.text = label.clone();
-            tt.last_anchor_x = anchor_x_px;
+            let size_changed = w_px != wp.last_w_px || h_px != wp.last_h_px;
+            wp.owner_dock_key = Some(dock_key);
+            wp.item_key = item_key;
+            wp.windows = windows;
+            wp.hover = PreviewHit::None;
+            wp.scale = scale;
+            wp.w_dip = w_dip;
+            wp.h_dip = h_dip;
+            wp.last_anchor_x = anchor_x_px;
             unsafe {
                 let _ = SetWindowPos(
-                    tt.hwnd,
+                    wp.hwnd,
                     HWND_TOPMOST,
                     x_px,
                     y_px,
@@ -856,29 +985,52 @@ impl AppState {
                     SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 );
             }
-            if size_changed || !tt.visible {
-                tt.last_w_px = w_px;
-                tt.last_h_px = h_px;
+            if size_changed || !wp.visible {
+                wp.last_w_px = w_px;
+                wp.last_h_px = h_px;
                 apply_window_backdrop(
-                    tt.hwnd,
+                    wp.hwnd,
                     &self.config.appearance,
                     w_px,
                     h_px,
                     true,
-                    (7.0 * scale).round() as i32,
+                    (10.0 * scale).round() as i32,
                     false,
                 );
-                if let Some(surf) = tt.surface.as_mut() {
+                if let Some(surf) = wp.surface.as_mut() {
                     surf.resize(w_px.max(1) as u32, h_px.max(1) as u32, mon.dpi);
                 } else {
-                    tt.surface =
-                        TooltipSurface::new(&self.d2d, tt.hwnd, w_px as u32, h_px as u32, mon.dpi)
-                            .ok();
+                    wp.surface = WindowPreviewSurface::new(
+                        &self.d2d,
+                        wp.hwnd,
+                        w_px as u32,
+                        h_px as u32,
+                        mon.dpi,
+                    )
+                    .ok();
                 }
             }
-            tt.visible = true;
-            if let Some(surf) = tt.surface.as_mut() {
-                surf.render(&self.d2d, &self.config, &label, w_dip);
+            wp.visible = true;
+            if let Some(surf) = wp.surface.as_mut() {
+                surf.render(&self.d2d, &self.config, &wp.windows, wp.hover, w_dip, h_dip);
+                surf.sync_thumbnails(wp.hwnd, &wp.windows, scale);
+            }
+        }
+    }
+
+    fn redraw_window_preview(&mut self) {
+        if let Some(wp) = self.window_preview.as_mut() {
+            if wp.visible {
+                if let Some(surf) = wp.surface.as_mut() {
+                    surf.render(
+                        &self.d2d,
+                        &self.config,
+                        &wp.windows,
+                        wp.hover,
+                        wp.w_dip,
+                        wp.h_dip,
+                    );
+                }
             }
         }
     }
@@ -1061,6 +1213,10 @@ impl AppState {
                 uc.visible = false;
                 uc.dragging_volume = false;
                 uc.hover_tile = None;
+                uc.hover_audio_device = None;
+                uc.audio_picker_open = false;
+                uc.pending_tiles.clear();
+                uc.pressed_tile = None;
                 uc.scroll_offset = 0;
                 uc.month_offset = 0;
                 unsafe {
@@ -1071,8 +1227,52 @@ impl AppState {
                 None
             }
         });
+        self.stop_unified_anim_timer();
         if let Some(k) = prev {
             self.redraw_dock(k);
+        }
+    }
+
+    fn ensure_unified_anim_timer(&mut self) {
+        if !self.unified_anim_running {
+            self.unified_anim_running = true;
+            unsafe {
+                let _ = SetTimer(self.controller_hwnd, TIMER_UNIFIED_ANIM, 30, None);
+            }
+        }
+    }
+
+    fn stop_unified_anim_timer(&mut self) {
+        if self.unified_anim_running {
+            self.unified_anim_running = false;
+            unsafe {
+                let _ = KillTimer(self.controller_hwnd, TIMER_UNIFIED_ANIM);
+            }
+        }
+    }
+
+    fn tick_unified_animations(&mut self) {
+        let now = Instant::now();
+        let mut keep_running = false;
+        let mut visible = false;
+        if let Some(uc) = self.unified_center.as_mut() {
+            visible = uc.visible;
+            if visible {
+                uc.pending_tiles
+                    .retain(|_, started| now.duration_since(*started).as_secs_f32() < 4.5);
+                if let Some((_, pt)) = &uc.pressed_tile {
+                    if now.duration_since(*pt).as_secs_f32() >= 0.22 {
+                        uc.pressed_tile = None;
+                    }
+                }
+                keep_running = !uc.pending_tiles.is_empty() || uc.pressed_tile.is_some();
+            }
+        }
+        if visible {
+            self.redraw_unified_center();
+        }
+        if !visible || !keep_running {
+            self.stop_unified_anim_timer();
         }
     }
 
@@ -1082,8 +1282,13 @@ impl AppState {
             .as_ref()
             .map(|s| s.visible && s.owner_dock_key == Some(dock_key))
             .unwrap_or(false);
+        let just_dismissed = self
+            .start_menu
+            .as_mut()
+            .and_then(|s| s.last_deactivated.take())
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(260));
         self.hide_all_popovers();
-        if already {
+        if already || just_dismissed {
             return;
         }
 
@@ -1166,7 +1371,7 @@ impl AppState {
                 return;
             }
             let is_search = !sm.query.trim().is_empty();
-            let filtered = filter_start_apps(&apps, &sm.query);
+            let filtered = filter_start_apps(&apps, &sm.query, &self.config.start_menu.pinned_apps);
             if !filtered.is_empty() && sm.selected_index >= filtered.len() {
                 sm.selected_index = filtered.len() - 1;
             }
@@ -1200,41 +1405,36 @@ impl AppState {
         }
     }
 
-    fn toggle_unified_center_for_dock(&mut self, dock_key: isize) {
-        let already = self
-            .unified_center
-            .as_ref()
-            .map(|uc| uc.visible && uc.owner_dock_key == Some(dock_key))
-            .unwrap_or(false);
-        self.hide_all_popovers();
-        if already {
-            return;
-        }
-
+    fn position_and_resize_unified_center(&mut self, dock_key: isize) {
         let Some(dock) = self.docks.get(&dock_key) else {
             return;
         };
         let mon = dock.monitor.clone();
         let scale = mon.scale;
-        let w_px = (UnifiedCenterSurface::W_DIP * scale).round() as i32;
-        let h_px = (UnifiedCenterSurface::H_DIP * scale).round() as i32;
-        let right_edge = dock.last_x_px + dock.last_w_px;
-        let x_px = (right_edge - w_px).clamp(
-            mon.rect.left + 8,
-            (mon.rect.right - w_px - 8).max(mon.rect.left),
-        );
-        let gap_px = (8.0 * scale).round() as i32;
-        let y_px = (dock.last_y_px - h_px - gap_px).max(mon.rect.top + 8);
+        let anchor_cx_dip = dock
+            .layout
+            .clock_rect
+            .map(|cr| (cr.left + cr.right) * 0.5)
+            .unwrap_or(dock.layout.width_dip * 0.5);
+        let dock_x_px = dock.last_x_px;
+        let dock_y_px = dock.last_y_px;
 
-        let audio = read_audio_state();
-        refresh_radio_status_async(self.radio_status.clone());
         if let Some(uc) = self.unified_center.as_mut() {
+            let layout =
+                compute_unified_layout(&self.config, &uc.audio_devices, uc.audio_picker_open);
+            let w_px = (layout.width_dip * scale).round() as i32;
+            let h_px = (layout.height_dip * scale).round() as i32;
+            let center_x_px = dock_x_px + (anchor_cx_dip * scale).round() as i32;
+            let x_px = (center_x_px - w_px / 2).clamp(
+                mon.rect.left + 8,
+                (mon.rect.right - w_px - 8).max(mon.rect.left),
+            );
+            let gap_px = (8.0 * scale).round() as i32;
+            let y_px = (dock_y_px - h_px - gap_px).max(mon.rect.top + 8);
             let size_changed = w_px != uc.last_w_px || h_px != uc.last_h_px;
-            uc.owner_dock_key = Some(dock_key);
-            uc.audio = audio;
-            uc.scroll_offset = 0;
-            uc.month_offset = 0;
+            uc.layout = layout;
             uc.scale = scale;
+
             unsafe {
                 let _ = SetWindowPos(
                     uc.hwnd,
@@ -1255,7 +1455,7 @@ impl AppState {
                     w_px,
                     h_px,
                     true,
-                    (10.0 * scale).round() as i32,
+                    (11.0 * scale).round() as i32,
                     false,
                 );
                 if let Some(surf) = uc.surface.as_mut() {
@@ -1273,29 +1473,71 @@ impl AppState {
             }
             uc.visible = true;
         }
+    }
+
+    fn toggle_unified_center_for_dock(&mut self, dock_key: isize) {
+        let already = self
+            .unified_center
+            .as_ref()
+            .map(|uc| uc.visible && uc.owner_dock_key == Some(dock_key))
+            .unwrap_or(false);
+        self.hide_all_popovers();
+        if already {
+            return;
+        }
+
+        let audio = read_audio_state();
+        let audio_devices = list_audio_output_devices();
+        refresh_system_status_async(self.system_status.clone());
+        if let Some(uc) = self.unified_center.as_mut() {
+            uc.owner_dock_key = Some(dock_key);
+            uc.audio = audio;
+            uc.audio_devices = audio_devices;
+            uc.audio_picker_open = false;
+            uc.hover_audio_device = None;
+            uc.hover_tile = None;
+            uc.scroll_offset = 0;
+            uc.month_offset = 0;
+        }
+        self.position_and_resize_unified_center(dock_key);
         self.redraw_unified_center();
         self.redraw_dock(dock_key);
     }
 
     fn redraw_unified_center(&mut self) {
-        let radios = self.current_radios();
+        let status = self.current_system_status();
         let notifs = self.current_notifs();
+        let now = Instant::now();
         if let Some(uc) = self.unified_center.as_mut() {
             if uc.visible {
                 let max_scroll = notifs
                     .items
                     .len()
-                    .saturating_sub(UnifiedCenterSurface::VISIBLE_CARDS);
+                    .saturating_sub(uc.layout.visible_notif_cards);
                 if uc.scroll_offset > max_scroll {
                     uc.scroll_offset = max_scroll;
                 }
+                let pending_secs: HashMap<String, f32> = uc
+                    .pending_tiles
+                    .iter()
+                    .map(|(k, t)| (k.clone(), now.duration_since(*t).as_secs_f32()))
+                    .collect();
+                let pressed = uc
+                    .pressed_tile
+                    .as_ref()
+                    .map(|(id, t)| (id.as_str(), now.duration_since(*t).as_secs_f32()));
                 if let Some(surf) = uc.surface.as_mut() {
                     surf.render(
                         &self.d2d,
                         &self.config,
+                        &uc.layout,
                         &uc.audio,
-                        &radios,
-                        uc.hover_tile,
+                        &status,
+                        uc.hover_tile.as_deref(),
+                        uc.hover_audio_device.as_deref(),
+                        uc.audio_picker_open,
+                        &pending_secs,
+                        pressed,
                         &notifs,
                         uc.scroll_offset,
                         uc.month_offset,
@@ -1534,6 +1776,12 @@ impl AppState {
     }
 
     fn sync_visualizer_timer(&mut self) {
+        WIN_KEY_REPLACE_ENABLED.store(
+            self.config.enabled && self.config.start_menu.replace_win_key,
+            Ordering::Relaxed,
+        );
+        self.auto_update_enabled
+            .store(self.config.auto_update, Ordering::Relaxed);
         let want = self.config.enabled && self.config.layout.show_visualizer;
         self.viz_enabled.store(want, Ordering::Relaxed);
         if want && !self.viz_timer_running {
@@ -1553,9 +1801,15 @@ impl AppState {
     }
 
     fn tick_visualizer(&mut self) {
+        let preview_open = self
+            .window_preview
+            .as_ref()
+            .map(|p| p.visible)
+            .unwrap_or(false);
         if !self.config.enabled
             || !self.config.layout.show_visualizer
             || self.any_popover_visible()
+            || preview_open
             || self.menu_open
         {
             self.hide_visualizer();
@@ -1567,20 +1821,20 @@ impl AppState {
             return;
         }
 
+        let hide_viz_fs = self.config.layout.hide_visualizer_in_fullscreen;
+        let viz_ok = |d: &DockInstance| {
+            !d.is_fullscreen_hidden && !(hide_viz_fs && d.has_fullscreen_app) && d.last_w_px > 20
+        };
         let target = self
             .docks
             .values()
-            .find(|d| d.is_expanded && !d.is_fullscreen_hidden && d.last_w_px > 20)
+            .find(|d| d.is_expanded && viz_ok(d))
             .or_else(|| {
                 self.docks
                     .values()
-                    .find(|d| d.monitor.is_primary && !d.is_fullscreen_hidden && d.last_w_px > 20)
+                    .find(|d| d.monitor.is_primary && viz_ok(d))
             })
-            .or_else(|| {
-                self.docks
-                    .values()
-                    .find(|d| !d.is_fullscreen_hidden && d.last_w_px > 20)
-            })
+            .or_else(|| self.docks.values().find(|d| viz_ok(d)))
             .map(|d| {
                 (
                     d.last_x_px,
@@ -1750,6 +2004,7 @@ impl AppState {
                     } else {
                         1.0
                     },
+                    has_fullscreen_app: false,
                     is_fullscreen_hidden: false,
                     collapse_deadline: None,
                 },
@@ -1776,13 +2031,13 @@ impl AppState {
                     self.effective.window_filter_mode,
                     &mut dock.stable_order,
                 );
-                let is_fs = !self.config.layout.fullscreen_work_area
-                    && has_fullscreen_window_on_monitor(
-                        &all_windows,
-                        dock.monitor.hmonitor,
-                        dock.monitor.rect,
-                    );
-                dock.is_fullscreen_hidden = is_fs;
+                let has_fs = has_fullscreen_window_on_monitor(
+                    &all_windows,
+                    dock.monitor.hmonitor,
+                    dock.monitor.rect,
+                );
+                dock.has_fullscreen_app = has_fs;
+                dock.is_fullscreen_hidden = has_fs && self.config.layout.hide_dock_in_fullscreen;
 
                 if dock.hover_amounts.len() != items.len() {
                     dock.hover_amounts = vec![0.0; items.len()];
@@ -1975,11 +2230,16 @@ impl AppState {
                 return true;
             }
         }
+        if let Some(p) = self.window_preview.as_ref() {
+            if p.visible && Self::cursor_in_hwnd_padded(p.hwnd, cursor, 12) {
+                return true;
+            }
+        }
         false
     }
 
     fn check_hover_expand(&mut self) {
-        if !self.config.enabled || !self.config.layout.hover_expand || self.menu_open {
+        if !self.config.enabled || self.menu_open {
             return;
         }
         let mut cursor = POINT::default();
@@ -1989,10 +2249,42 @@ impl AppState {
             }
         }
 
+        let now = Instant::now();
+        let mut hide_preview = false;
+        if let Some(wp) = self.window_preview.as_mut() {
+            if wp.visible {
+                let in_preview = Self::cursor_in_hwnd_padded(wp.hwnd, cursor, 12);
+                let in_owner_dock = wp
+                    .owner_dock_key
+                    .and_then(|k| self.docks.get(&k))
+                    .map(|d| d.hover_index.is_some())
+                    .unwrap_or(false);
+                if in_preview || in_owner_dock {
+                    wp.hide_deadline = None;
+                } else {
+                    match wp.hide_deadline {
+                        None => {
+                            wp.hide_deadline = Some(now + Duration::from_millis(180));
+                        }
+                        Some(dl) if now >= dl => {
+                            hide_preview = true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if hide_preview {
+            self.hide_window_preview();
+        }
+
+        if !self.config.layout.hover_expand {
+            return;
+        }
+
         let in_popover = self.cursor_in_any_popover(cursor);
         let start_open = self.start_menu.as_ref().map(|s| s.visible).unwrap_or(false);
         let keys: Vec<isize> = self.docks.keys().copied().collect();
-        let now = Instant::now();
         let mut hide_pops = false;
         let mut need_anim = false;
 
@@ -2257,7 +2549,14 @@ unsafe extern "system" fn start_menu_wndproc(
                 APP_STATE.with(|s| {
                     if let Ok(mut b) = s.try_borrow_mut() {
                         if let Some(st) = b.as_mut() {
-                            st.hide_start_menu();
+                            if !st.menu_open {
+                                if let Some(sm) = st.start_menu.as_mut() {
+                                    if sm.visible {
+                                        sm.last_deactivated = Some(Instant::now());
+                                    }
+                                }
+                                st.hide_start_menu();
+                            }
                         }
                     }
                 });
@@ -2292,9 +2591,10 @@ unsafe extern "system" fn start_menu_wndproc(
                 if let Ok(mut b) = s.try_borrow_mut() {
                     if let Some(st) = b.as_mut() {
                         let apps = st.start_apps.lock().map(|g| g.clone()).unwrap_or_default();
+                        let pins = st.config.start_menu.pinned_apps.clone();
                         if let Some(sm) = st.start_menu.as_mut() {
                             let is_search = !sm.query.trim().is_empty();
-                            let count = filter_start_apps(&apps, &sm.query).len();
+                            let count = filter_start_apps(&apps, &sm.query, &pins).len();
                             let total_rows = if is_search {
                                 count
                             } else {
@@ -2346,9 +2646,10 @@ unsafe extern "system" fn start_menu_wndproc(
                     if let Ok(mut b) = s.try_borrow_mut() {
                         if let Some(st) = b.as_mut() {
                             let apps = st.start_apps.lock().map(|g| g.clone()).unwrap_or_default();
+                            let pins = st.config.start_menu.pinned_apps.clone();
                             if let Some(sm) = st.start_menu.as_mut() {
                                 let is_search = !sm.query.trim().is_empty();
-                                let count = filter_start_apps(&apps, &sm.query).len();
+                                let count = filter_start_apps(&apps, &sm.query, &pins).len();
                                 if count > 0 {
                                     let step = if is_search {
                                         1
@@ -2392,8 +2693,9 @@ unsafe extern "system" fn start_menu_wndproc(
                     if let Ok(mut b) = s.try_borrow_mut() {
                         if let Some(st) = b.as_mut() {
                             let apps = st.start_apps.lock().map(|g| g.clone()).unwrap_or_default();
+                            let pins = st.config.start_menu.pinned_apps.clone();
                             if let Some(sm) = st.start_menu.as_ref() {
-                                let list = filter_start_apps(&apps, &sm.query);
+                                let list = filter_start_apps(&apps, &sm.query, &pins);
                                 to_launch = list.get(sm.selected_index).map(|a| (*a).clone());
                             }
                             if to_launch.is_some() {
@@ -2415,6 +2717,7 @@ unsafe extern "system" fn start_menu_wndproc(
                 if let Ok(mut b) = s.try_borrow_mut() {
                     if let Some(st) = b.as_mut() {
                         let apps = st.start_apps.lock().map(|g| g.clone()).unwrap_or_default();
+                        let pins = st.config.start_menu.pinned_apps.clone();
                         let mut dirty = false;
                         if let Some(sm) = st.start_menu.as_mut() {
                             let x = x_px / sm.scale;
@@ -2430,7 +2733,7 @@ unsafe extern "system" fn start_menu_wndproc(
                             } else {
                                 StartMenuSurface::GRID_MAX
                             };
-                            let total = filter_start_apps(&apps, &sm.query).len();
+                            let total = filter_start_apps(&apps, &sm.query, &pins).len();
                             let visible_count = total.saturating_sub(page_start).min(page_cap);
                             for i in 0..visible_count {
                                 let rect = if is_search {
@@ -2476,6 +2779,7 @@ unsafe extern "system" fn start_menu_wndproc(
                 if let Ok(mut b) = s.try_borrow_mut() {
                     if let Some(st) = b.as_mut() {
                         let apps = st.start_apps.lock().map(|g| g.clone()).unwrap_or_default();
+                        let pins = st.config.start_menu.pinned_apps.clone();
                         let mut need_redraw = false;
                         if let Some(sm) = st.start_menu.as_mut() {
                             let x = x_px / sm.scale;
@@ -2491,7 +2795,7 @@ unsafe extern "system" fn start_menu_wndproc(
                             } else {
                                 StartMenuSurface::GRID_MAX
                             };
-                            let filtered = filter_start_apps(&apps, &sm.query);
+                            let filtered = filter_start_apps(&apps, &sm.query, &pins);
                             for (i, app) in
                                 filtered.iter().skip(page_start).take(page_cap).enumerate()
                             {
@@ -2538,6 +2842,154 @@ unsafe extern "system" fn start_menu_wndproc(
             }
             LRESULT(0)
         }
+        WM_RBUTTONUP => {
+            let x_px = (lparam.0 & 0xFFFF) as i16 as f32;
+            let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            let mut hit_app: Option<(StartAppEntry, bool)> = None;
+            APP_STATE.with(|s| {
+                if let Ok(mut b) = s.try_borrow_mut() {
+                    if let Some(st) = b.as_mut() {
+                        let apps = st.start_apps.lock().map(|g| g.clone()).unwrap_or_default();
+                        let pins = st.config.start_menu.pinned_apps.clone();
+                        if let Some(sm) = st.start_menu.as_ref() {
+                            let x = x_px / sm.scale;
+                            let y = y_px / sm.scale;
+                            let is_search = !sm.query.trim().is_empty();
+                            let page_start = if is_search {
+                                sm.scroll_offset
+                            } else {
+                                sm.scroll_offset * StartMenuSurface::GRID_COLS
+                            };
+                            let page_cap = if is_search {
+                                StartMenuSurface::LIST_MAX
+                            } else {
+                                StartMenuSurface::GRID_MAX
+                            };
+                            let filtered = filter_start_apps(&apps, &sm.query, &pins);
+                            for (i, app) in
+                                filtered.iter().skip(page_start).take(page_cap).enumerate()
+                            {
+                                let rect = if is_search {
+                                    StartMenuSurface::list_row_rect(i)
+                                } else {
+                                    StartMenuSurface::grid_cell_rect(i)
+                                };
+                                if rect_contains(&rect, x, y) {
+                                    let is_pinned = pins.iter().any(|p| {
+                                        p.eq_ignore_ascii_case(&app.lnk_path)
+                                            || p.eq_ignore_ascii_case(&app.name)
+                                    });
+                                    hit_app = Some(((*app).clone(), is_pinned));
+                                    break;
+                                }
+                            }
+                        }
+                        if hit_app.is_some() {
+                            st.menu_open = true;
+                        }
+                    }
+                }
+            });
+
+            if let Some((app, is_pinned)) = hit_app {
+                if let Ok(hmenu) = CreatePopupMenu() {
+                    let _ = AppendMenuW(hmenu, MF_STRING, START_CTX_OPEN as usize, w!("Open"));
+                    let pin_lbl = if is_pinned {
+                        w!("Unpin from Top")
+                    } else {
+                        w!("Pin to Top")
+                    };
+                    let _ = AppendMenuW(hmenu, MF_STRING, START_CTX_PIN_START as usize, pin_lbl);
+                    if !app.lnk_path.starts_with("shell:") {
+                        let _ = AppendMenuW(
+                            hmenu,
+                            MF_STRING,
+                            START_CTX_PIN_DOCK as usize,
+                            w!("Pin to Dock"),
+                        );
+                    }
+                    let mut pt = POINT::default();
+                    let _ = GetCursorPos(&mut pt);
+                    let _ = SetForegroundWindow(hwnd);
+                    let sel = TrackPopupMenu(
+                        hmenu,
+                        TPM_LEFTALIGN
+                            | TPM_BOTTOMALIGN
+                            | TPM_RIGHTBUTTON
+                            | TPM_RETURNCMD
+                            | TPM_NONOTIFY,
+                        pt.x,
+                        pt.y,
+                        0,
+                        hwnd,
+                        None,
+                    );
+                    let _ = DestroyMenu(hmenu);
+                    let cmd = sel.0 as u32;
+                    if cmd == START_CTX_OPEN {
+                        APP_STATE.with(|s| {
+                            if let Ok(mut b) = s.try_borrow_mut() {
+                                if let Some(st) = b.as_mut() {
+                                    st.menu_open = false;
+                                    st.hide_start_menu();
+                                }
+                            }
+                        });
+                        launch_start_app(&app);
+                        return LRESULT(0);
+                    } else if cmd == START_CTX_PIN_START {
+                        APP_STATE.with(|s| {
+                            if let Ok(mut b) = s.try_borrow_mut() {
+                                if let Some(st) = b.as_mut() {
+                                    if is_pinned {
+                                        st.config.start_menu.pinned_apps.retain(|p| {
+                                            !p.eq_ignore_ascii_case(&app.lnk_path)
+                                                && !p.eq_ignore_ascii_case(&app.name)
+                                        });
+                                    } else {
+                                        st.config.start_menu.pinned_apps.push(app.lnk_path.clone());
+                                    }
+                                    let _ = st.config.save();
+                                    st.redraw_start_menu();
+                                }
+                            }
+                        });
+                    } else if cmd == START_CTX_PIN_DOCK {
+                        APP_STATE.with(|s| {
+                            if let Ok(mut b) = s.try_borrow_mut() {
+                                if let Some(st) = b.as_mut() {
+                                    let id = app.name_lower.replace(' ', "-");
+                                    if !st
+                                        .config
+                                        .pinned_apps
+                                        .iter()
+                                        .any(|p| p.path.eq_ignore_ascii_case(&app.lnk_path))
+                                    {
+                                        st.config.pinned_apps.push(PinnedApp {
+                                            id,
+                                            name: app.name.clone(),
+                                            path: app.lnk_path.clone(),
+                                            args: String::new(),
+                                            icon_path: None,
+                                        });
+                                        let _ = st.config.save();
+                                        st.refresh_windows_and_redraw(true);
+                                    }
+                                }
+                            }
+                        });
+                    }
+                }
+                APP_STATE.with(|s| {
+                    if let Ok(mut b) = s.try_borrow_mut() {
+                        if let Some(st) = b.as_mut() {
+                            st.menu_open = false;
+                        }
+                    }
+                });
+            }
+            LRESULT(0)
+        }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
@@ -2570,23 +3022,24 @@ unsafe extern "system" fn unified_center_wndproc(
                 let _ = GetCursorPos(&mut pt);
                 let _ = GetWindowRect(hwnd, &mut wr);
             }
+            let rel_x_px = (pt.x - wr.left) as f32;
             let rel_y_px = (pt.y - wr.top) as f32;
             let mut do_vol = false;
             APP_STATE.with(|s| {
                 if let Ok(mut b) = s.try_borrow_mut() {
                     if let Some(st) = b.as_mut() {
                         let total = st.current_notifs().items.len();
-                        let max_scroll = total.saturating_sub(UnifiedCenterSurface::VISIBLE_CARDS);
                         if let Some(uc) = st.unified_center.as_mut() {
+                            let x_dip = rel_x_px / uc.scale;
                             let y_dip = rel_y_px / uc.scale;
-                            let nr = UnifiedCenterSurface::notif_area_rect();
-                            if y_dip >= nr.top && y_dip <= nr.bottom {
+                            let max_scroll = total.saturating_sub(uc.layout.visible_notif_cards);
+                            if rect_contains(&uc.layout.notifications_rect, x_dip, y_dip) {
                                 if delta < 0 {
                                     uc.scroll_offset = (uc.scroll_offset + 1).min(max_scroll);
                                 } else if delta > 0 {
                                     uc.scroll_offset = uc.scroll_offset.saturating_sub(1);
                                 }
-                            } else if y_dip < nr.top {
+                            } else if rect_contains(&uc.layout.controls_rect, x_dip, y_dip) {
                                 do_vol = true;
                             }
                         }
@@ -2622,7 +3075,7 @@ unsafe extern "system" fn unified_center_wndproc(
                         if let Some(uc) = st.unified_center.as_mut() {
                             let x = x_px / uc.scale;
                             let y = y_px / uc.scale;
-                            let sr = UnifiedCenterSurface::volume_track_rect();
+                            let sr = uc.layout.volume_track_rect;
                             if rect_contains(&sr, x, y) {
                                 uc.dragging_volume = true;
                                 let _ = SetCapture(hwnd);
@@ -2650,15 +3103,27 @@ unsafe extern "system" fn unified_center_wndproc(
                             let x = x_px / uc.scale;
                             let y = y_px / uc.scale;
                             if uc.dragging_volume {
-                                let sr = UnifiedCenterSurface::volume_track_rect();
+                                let sr = uc.layout.volume_track_rect;
                                 let frac = ((x - sr.left) / (sr.right - sr.left)).clamp(0.0, 1.0);
                                 uc.audio = set_master_volume(frac);
                                 dirty = true;
+                            } else if uc.audio_picker_open {
+                                let mut hd = None;
+                                for (id, _, _, rect) in &uc.layout.audio_device_rects {
+                                    if rect_contains(rect, x, y) {
+                                        hd = Some(id.clone());
+                                        break;
+                                    }
+                                }
+                                if hd != uc.hover_audio_device {
+                                    uc.hover_audio_device = hd;
+                                    dirty = true;
+                                }
                             } else {
                                 let mut ht = None;
-                                for (act, rect) in UnifiedCenterSurface::quick_tile_rects() {
-                                    if rect_contains(&rect, x, y) {
-                                        ht = Some(act);
+                                for tile in &uc.layout.tiles {
+                                    if rect_contains(&tile.rect, x, y) {
+                                        ht = Some(tile.id.clone());
                                         break;
                                     }
                                 }
@@ -2682,18 +3147,29 @@ unsafe extern "system" fn unified_center_wndproc(
             enum UnifiedClick {
                 None,
                 Redraw,
-                Tile(QuickTileAction, Arc<Mutex<RadioStatus>>),
-                ClearAll,
+                ToggleAudioPicker,
+                SelectAudioDevice(String),
+                Tile(
+                    String,
+                    Vec<riceland_core::CustomQuickToggle>,
+                    Arc<Mutex<SystemControlStatus>>,
+                ),
+                ClearAll(Arc<Mutex<NotificationState>>),
                 OpenActionCenter,
                 OpenAccessSettings,
-                Dismiss(u32),
+                Dismiss(u32, Arc<Mutex<NotificationState>>),
             }
             let mut action = UnifiedClick::None;
+            let mut owner_key_for_resize: Option<isize> = None;
+            let mut start_anim = false;
+
             APP_STATE.with(|s| {
                 if let Ok(mut b) = s.try_borrow_mut() {
                     if let Some(st) = b.as_mut() {
                         let ns = st.current_notifs();
-                        let radios_arc = st.radio_status.clone();
+                        let status_arc = st.system_status.clone();
+                        let notif_arc = st.notif_state.clone();
+                        let custom_toggles = st.config.control_center.custom_toggles.clone();
                         if let Some(uc) = st.unified_center.as_mut() {
                             if uc.dragging_volume {
                                 uc.dragging_volume = false;
@@ -2702,37 +3178,58 @@ unsafe extern "system" fn unified_center_wndproc(
                             }
                             let x = x_px / uc.scale;
                             let y = y_px / uc.scale;
-                            if rect_contains(&UnifiedCenterSurface::mute_rect(), x, y) {
+                            if rect_contains(&uc.layout.mute_rect, x, y) {
                                 uc.audio = toggle_mute();
                                 action = UnifiedClick::Redraw;
-                            } else if rect_contains(
-                                &UnifiedCenterSurface::clear_or_action_rect(),
-                                x,
-                                y,
-                            ) {
+                            } else if rect_contains(&uc.layout.audio_picker_btn_rect, x, y) {
+                                uc.audio_picker_open = !uc.audio_picker_open;
+                                if uc.audio_picker_open {
+                                    uc.audio_devices = list_audio_output_devices();
+                                }
+                                uc.hover_audio_device = None;
+                                owner_key_for_resize = uc.owner_dock_key;
+                                action = UnifiedClick::ToggleAudioPicker;
+                            } else if rect_contains(&uc.layout.clear_or_action_rect, x, y) {
                                 action = if ns.access_allowed && !ns.items.is_empty() {
-                                    UnifiedClick::ClearAll
+                                    UnifiedClick::ClearAll(notif_arc.clone())
                                 } else {
                                     UnifiedClick::OpenActionCenter
                                 };
-                            } else if rect_contains(&UnifiedCenterSurface::cal_prev_rect(), x, y) {
+                            } else if rect_contains(&uc.layout.cal_prev_rect, x, y) {
                                 uc.month_offset -= 1;
                                 action = UnifiedClick::Redraw;
-                            } else if rect_contains(&UnifiedCenterSurface::cal_next_rect(), x, y) {
+                            } else if rect_contains(&uc.layout.cal_next_rect, x, y) {
                                 uc.month_offset += 1;
                                 action = UnifiedClick::Redraw;
-                            } else if rect_contains(&UnifiedCenterSurface::cal_header_rect(), x, y)
-                            {
+                            } else if rect_contains(&uc.layout.cal_header_rect, x, y) {
                                 uc.month_offset = 0;
                                 action = UnifiedClick::Redraw;
                             } else if !ns.access_allowed
-                                && rect_contains(&UnifiedCenterSurface::grant_access_rect(), x, y)
+                                && rect_contains(&uc.layout.grant_access_rect, x, y)
                             {
                                 action = UnifiedClick::OpenAccessSettings;
+                            } else if uc.audio_picker_open {
+                                for (dev_id, _, _, rect) in &uc.layout.audio_device_rects {
+                                    if rect_contains(rect, x, y) {
+                                        owner_key_for_resize = uc.owner_dock_key;
+                                        action = UnifiedClick::SelectAudioDevice(dev_id.clone());
+                                        break;
+                                    }
+                                }
                             } else {
-                                for (act, rect) in UnifiedCenterSurface::quick_tile_rects() {
-                                    if rect_contains(&rect, x, y) {
-                                        action = UnifiedClick::Tile(act, radios_arc.clone());
+                                for tile in &uc.layout.tiles {
+                                    if rect_contains(&tile.rect, x, y) {
+                                        let id = tile.id.clone();
+                                        uc.pressed_tile = Some((id.clone(), Instant::now()));
+                                        if tile_is_async_toggle(&id) {
+                                            uc.pending_tiles.insert(id.clone(), Instant::now());
+                                        }
+                                        start_anim = true;
+                                        action = UnifiedClick::Tile(
+                                            id,
+                                            custom_toggles.clone(),
+                                            status_arc.clone(),
+                                        );
                                         break;
                                     }
                                 }
@@ -2741,25 +3238,48 @@ unsafe extern "system" fn unified_center_wndproc(
                                         .items
                                         .iter()
                                         .skip(uc.scroll_offset)
-                                        .take(UnifiedCenterSurface::VISIBLE_CARDS)
+                                        .take(uc.layout.visible_notif_cards)
                                         .enumerate()
                                     {
-                                        if rect_contains(
-                                            &UnifiedCenterSurface::dismiss_button_rect(i),
-                                            x,
-                                            y,
-                                        ) {
-                                            action = UnifiedClick::Dismiss(item.id);
-                                            break;
+                                        if let Some(xr) = uc.layout.dismiss_rects.get(i) {
+                                            if rect_contains(xr, x, y) {
+                                                action = UnifiedClick::Dismiss(
+                                                    item.id,
+                                                    notif_arc.clone(),
+                                                );
+                                                break;
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
+
+                        if start_anim {
+                            st.ensure_unified_anim_timer();
+                            st.redraw_unified_center();
+                        }
+
                         match &action {
                             UnifiedClick::Redraw => st.redraw_unified_center(),
-                            UnifiedClick::Tile(act, _) if *act != QuickTileAction::Bluetooth => {
-                                st.hide_unified_center();
+                            UnifiedClick::ToggleAudioPicker => {
+                                if let Some(k) = owner_key_for_resize {
+                                    st.position_and_resize_unified_center(k);
+                                }
+                                st.redraw_unified_center();
+                            }
+                            UnifiedClick::SelectAudioDevice(dev_id) => {
+                                let _ = set_default_audio_output(dev_id);
+                                if let Some(uc) = st.unified_center.as_mut() {
+                                    uc.audio = read_audio_state();
+                                    uc.audio_devices = list_audio_output_devices();
+                                    uc.audio_picker_open = false;
+                                    uc.hover_audio_device = None;
+                                }
+                                if let Some(k) = owner_key_for_resize {
+                                    st.position_and_resize_unified_center(k);
+                                }
+                                st.redraw_unified_center();
                             }
                             UnifiedClick::OpenAccessSettings | UnifiedClick::OpenActionCenter => {
                                 st.hide_unified_center();
@@ -2769,13 +3289,153 @@ unsafe extern "system" fn unified_center_wndproc(
                     }
                 }
             });
+
             match action {
-                UnifiedClick::Tile(t, radios_arc) => trigger_quick_tile(t, radios_arc),
-                UnifiedClick::ClearAll => clear_all_notifications(),
-                UnifiedClick::Dismiss(id) => dismiss_notification(id),
+                UnifiedClick::Tile(id, customs, status_arc) => {
+                    let close_after = trigger_tile_by_id(&id, &customs, status_arc);
+                    if close_after {
+                        APP_STATE.with(|s| {
+                            if let Ok(mut b) = s.try_borrow_mut() {
+                                if let Some(st) = b.as_mut() {
+                                    st.hide_unified_center();
+                                }
+                            }
+                        });
+                    }
+                }
+                UnifiedClick::ClearAll(arc) => clear_all_notifications(arc),
+                UnifiedClick::Dismiss(id, arc) => dismiss_notification(id, arc),
                 UnifiedClick::OpenAccessSettings => open_notification_access_settings(),
                 UnifiedClick::OpenActionCenter => open_windows_action_center(),
-                UnifiedClick::Redraw | UnifiedClick::None => {}
+                UnifiedClick::Redraw
+                | UnifiedClick::ToggleAudioPicker
+                | UnifiedClick::SelectAudioDevice(_)
+                | UnifiedClick::None => {}
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe extern "system" fn window_preview_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let _ = BeginPaint(hwnd, &mut ps);
+            APP_STATE.with(|s| {
+                if let Ok(mut b) = s.try_borrow_mut() {
+                    if let Some(st) = b.as_mut() {
+                        st.redraw_window_preview();
+                    }
+                }
+            });
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let x_px = (lparam.0 & 0xFFFF) as i16 as f32;
+            let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            APP_STATE.with(|s| {
+                if let Ok(mut b) = s.try_borrow_mut() {
+                    if let Some(st) = b.as_mut() {
+                        let mut changed = false;
+                        if let Some(wp) = st.window_preview.as_mut() {
+                            if !wp.tracking_mouse {
+                                let mut tme = TRACKMOUSEEVENT {
+                                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                                    dwFlags: TME_LEAVE,
+                                    hwndTrack: hwnd,
+                                    dwHoverTime: 0,
+                                };
+                                let _ = TrackMouseEvent(&mut tme);
+                                wp.tracking_mouse = true;
+                            }
+                            wp.hide_deadline = None;
+                            let hit = WindowPreviewSurface::hit_test(
+                                wp.windows.len(),
+                                x_px / wp.scale,
+                                y_px / wp.scale,
+                            );
+                            if hit != wp.hover {
+                                wp.hover = hit;
+                                changed = true;
+                            }
+                        }
+                        if changed {
+                            st.redraw_window_preview();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            APP_STATE.with(|s| {
+                if let Ok(mut b) = s.try_borrow_mut() {
+                    if let Some(st) = b.as_mut() {
+                        let mut changed = false;
+                        if let Some(wp) = st.window_preview.as_mut() {
+                            wp.tracking_mouse = false;
+                            if wp.hover != PreviewHit::None {
+                                wp.hover = PreviewHit::None;
+                                changed = true;
+                            }
+                        }
+                        if changed {
+                            st.redraw_window_preview();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => LRESULT(0),
+        WM_LBUTTONUP => {
+            let x_px = (lparam.0 & 0xFFFF) as i16 as f32;
+            let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            let mut focus_hwnd: Option<isize> = None;
+            let mut close_hwnd: Option<isize> = None;
+            APP_STATE.with(|s| {
+                if let Ok(mut b) = s.try_borrow_mut() {
+                    if let Some(st) = b.as_mut() {
+                        if let Some(wp) = st.window_preview.as_ref() {
+                            match WindowPreviewSurface::hit_test(
+                                wp.windows.len(),
+                                x_px / wp.scale,
+                                y_px / wp.scale,
+                            ) {
+                                PreviewHit::Card(idx) => {
+                                    focus_hwnd = wp.windows.get(idx).map(|w| w.hwnd);
+                                }
+                                PreviewHit::Close(idx) => {
+                                    close_hwnd = wp.windows.get(idx).map(|w| w.hwnd);
+                                }
+                                PreviewHit::None => {}
+                            }
+                        }
+                        if focus_hwnd.is_some() || close_hwnd.is_some() {
+                            st.hide_window_preview();
+                        }
+                    }
+                }
+            });
+            if let Some(raw) = focus_hwnd {
+                let target = HWND(raw as *mut core::ffi::c_void);
+                if IsIconic(target).as_bool() {
+                    let _ = ShowWindow(target, SW_RESTORE);
+                }
+                let _ = SetForegroundWindow(target);
+                post_to_controller(WM_APP_WIN_EVENT);
+            } else if let Some(raw) = close_hwnd {
+                let target = HWND(raw as *mut core::ffi::c_void);
+                let _ = PostMessageW(target, WM_CLOSE, WPARAM(0), LPARAM(0));
+                post_to_controller(WM_APP_WIN_EVENT);
             }
             LRESULT(0)
         }
@@ -3047,7 +3707,14 @@ unsafe extern "system" fn tray_popover_wndproc(
             if let Some(item) = hit_item {
                 if let Ok(hmenu) = CreatePopupMenu() {
                     let _ = AppendMenuW(hmenu, MF_STRING, TRAY_CTX_OPEN as usize, w!("Open"));
+                    let _ = AppendMenuW(
+                        hmenu,
+                        MF_STRING,
+                        TRAY_CTX_NATIVE as usize,
+                        w!("Windows Tray (Win+B)"),
+                    );
                     if !item.is_riceland {
+                        let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, None);
                         let _ = AppendMenuW(
                             hmenu,
                             MF_STRING,
@@ -3087,8 +3754,17 @@ unsafe extern "system" fn tray_popover_wndproc(
                         if !item.is_riceland {
                             activate_tray_app(&item);
                         }
+                    } else if cmd == TRAY_CTX_NATIVE {
+                        APP_STATE.with(|s| {
+                            if let Ok(mut b) = s.try_borrow_mut() {
+                                if let Some(st) = b.as_mut() {
+                                    st.hide_tray_popover();
+                                }
+                            }
+                        });
+                        open_native_tray_focus();
                     } else if cmd == TRAY_CTX_KILL && !item.is_riceland {
-                        terminate_tray_app(item.pid);
+                        terminate_tray_app(&item.pids);
                         APP_STATE.with(|s| {
                             if let Ok(mut b) = s.try_borrow_mut() {
                                 if let Some(st) = b.as_mut() {
@@ -3214,7 +3890,22 @@ unsafe extern "system" fn controller_wndproc(
             APP_STATE.with(|s| {
                 if let Ok(mut b) = s.try_borrow_mut() {
                     if let Some(st) = b.as_mut() {
+                        if let Some(uc) = st.unified_center.as_mut() {
+                            uc.pending_tiles.clear();
+                        }
                         st.refresh_windows_and_redraw(false);
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_APP_TOGGLE_START_MENU => {
+            APP_STATE.with(|s| {
+                if let Ok(mut b) = s.try_borrow_mut() {
+                    if let Some(st) = b.as_mut() {
+                        if let Some(k) = st.primary_dock_key() {
+                            st.toggle_start_menu_for_dock(k);
+                        }
                     }
                 }
             });
@@ -3291,6 +3982,15 @@ unsafe extern "system" fn controller_wndproc(
                         }
                     });
                 }
+                TIMER_UNIFIED_ANIM => {
+                    APP_STATE.with(|s| {
+                        if let Ok(mut b) = s.try_borrow_mut() {
+                            if let Some(st) = b.as_mut() {
+                                st.tick_unified_animations();
+                            }
+                        }
+                    });
+                }
                 _ => {}
             }
             LRESULT(0)
@@ -3319,6 +4019,9 @@ unsafe extern "system" fn controller_wndproc(
             APP_STATE.with(|s| {
                 if let Ok(mut b) = s.try_borrow_mut() {
                     if let Some(mut st) = b.take() {
+                        if let Some(kh) = st.kb_hook.take() {
+                            let _ = UnhookWindowsHookEx(kh);
+                        }
                         for h in st.event_hooks.drain(..) {
                             let _ = UnhookWinEvent(h);
                         }
@@ -3337,7 +4040,7 @@ unsafe extern "system" fn controller_wndproc(
                         if let Some(pop) = st.media_card.take() {
                             let _ = DestroyWindow(pop.hwnd);
                         }
-                        if let Some(pop) = st.tooltip.take() {
+                        if let Some(pop) = st.window_preview.take() {
                             let _ = DestroyWindow(pop.hwnd);
                         }
                         if let Some(v) = st.visualizer.take() {
@@ -3443,7 +4146,7 @@ unsafe extern "system" fn dock_wndproc(
                                     } else if rect_contains(&m.next, x_dip, y_dip) {
                                         new_widget = HoverWidget::MediaNext;
                                     } else if rect_contains(&m.container, x_dip, y_dip) {
-                                        new_widget = HoverWidget::MediaExpand;
+                                        new_widget = HoverWidget::MediaPill;
                                     }
                                 }
                                 if new_widget == HoverWidget::None {
@@ -3481,7 +4184,7 @@ unsafe extern "system" fn dock_wndproc(
                         if start_anim {
                             st.ensure_anim_timer();
                         }
-                        st.update_hover_tooltip(key);
+                        st.update_window_preview(key);
                     }
                 }
             });
@@ -3504,7 +4207,6 @@ unsafe extern "system" fn dock_wndproc(
                                 widget_changed = true;
                             }
                         }
-                        st.hide_hover_tooltip();
                         if widget_changed {
                             st.redraw_dock(key);
                         }

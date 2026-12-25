@@ -12,8 +12,11 @@ mod start_menu;
 mod taskbar;
 mod tray;
 mod tray_apps;
+mod unified_ui;
+mod updater;
 mod usage;
 mod visualizer;
+mod window_preview;
 mod windows_tracker;
 
 use std::time::Duration;

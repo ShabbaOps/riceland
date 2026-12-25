@@ -2,6 +2,7 @@
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::process::CommandExt;
 use std::process::Command;
 
 use riceland_core::{Config, PresetInfo, WindowsTaskbarSettings};
@@ -18,6 +19,18 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const WM_APP_CONFIG_CHANGED: u32 = WM_APP + 20;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const REPO_LATEST_API: &str = "https://api.github.com/repos/ShabbaOps/riceland/releases/latest";
+
+#[derive(Debug, Clone, Serialize)]
+struct UpdateCheckResult {
+    current_version: std::string::String,
+    latest_version: std::string::String,
+    update_available: bool,
+    setup_name: std::string::String,
+    setup_url: std::string::String,
+    sums_url: std::string::String,
+}
 
 #[derive(Debug, Clone, Serialize)]
 struct MonitorSummary {
@@ -162,11 +175,116 @@ fn open_config_folder() {
 }
 
 #[tauri::command]
-fn restart_dock() {
+fn restart_dock() -> bool {
     let _ = Command::new("taskkill")
         .args(["/IM", "riceland.exe", "/F"])
         .output();
+    std::thread::sleep(std::time::Duration::from_millis(220));
     spawn_dock_exe(true);
+    for _ in 0..25 {
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        if is_dock_running() {
+            return true;
+        }
+    }
+    is_dock_running()
+}
+
+fn parse_semver(tag: &str) -> Option<(u32, u32, u32)> {
+    let clean = tag.trim().trim_start_matches(['v', 'V']);
+    let core = clean.split('-').next().unwrap_or(clean);
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next().unwrap_or("0").parse().ok()?;
+    let patch = parts.next().unwrap_or("0").parse().ok()?;
+    Some((major, minor, patch))
+}
+
+#[tauri::command]
+fn check_for_updates() -> Result<UpdateCheckResult, String> {
+    let cur_str = env!("CARGO_PKG_VERSION").to_string();
+    let cur = parse_semver(&cur_str).unwrap_or((0, 0, 0));
+    let script = format!(
+        "$ProgressPreference = 'SilentlyContinue'; \
+         $hdr = @{{ 'User-Agent' = 'Riceland-Updater' }}; \
+         $rel = Invoke-RestMethod -Uri '{REPO_LATEST_API}' -Headers $hdr -TimeoutSec 15; \
+         $tag = [string]$rel.tag_name; \
+         $setup = $rel.assets | Where-Object {{ $_.name -like 'Riceland-*-Setup-x64.exe' }} | Select-Object -First 1; \
+         $sums = $rel.assets | Where-Object {{ $_.name -eq 'SHA256SUMS.txt' }} | Select-Object -First 1; \
+         if ($setup -and $sums) {{ Write-Output \"$tag|$($setup.name)|$($setup.browser_download_url)|$($sums.browser_download_url)\" }}"
+    );
+    let out = Command::new("powershell.exe")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed to check updates: {e}"))?;
+    if !out.status.success() {
+        return Err("Could not reach GitHub Releases".into());
+    }
+    let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let mut parts = line.split('|');
+    let tag = parts.next().unwrap_or("").trim().to_string();
+    let setup_name = parts.next().unwrap_or("").trim().to_string();
+    let setup_url = parts.next().unwrap_or("").trim().to_string();
+    let sums_url = parts.next().unwrap_or("").trim().to_string();
+    let latest_ver = tag.trim_start_matches(['v', 'V']).to_string();
+    let available = parse_semver(&tag).is_some_and(|l| l > cur) && !setup_url.is_empty();
+    Ok(UpdateCheckResult {
+        current_version: cur_str,
+        latest_version: if latest_ver.is_empty() {
+            env!("CARGO_PKG_VERSION").to_string()
+        } else {
+            latest_ver
+        },
+        update_available: available,
+        setup_name,
+        setup_url,
+        sums_url,
+    })
+}
+
+#[tauri::command]
+fn install_update(setup_name: String, setup_url: String, sums_url: String) -> Result<(), String> {
+    if !setup_url.starts_with("https://github.com/ShabbaOps/riceland/releases/")
+        || !sums_url.starts_with("https://github.com/ShabbaOps/riceland/releases/")
+    {
+        return Err("Untrusted release URL".into());
+    }
+    let install_script = format!(
+        "$ErrorActionPreference = 'Stop'; \
+         $ProgressPreference = 'SilentlyContinue'; \
+         $dir = Join-Path $env:TEMP 'RicelandUpdate'; \
+         New-Item -ItemType Directory -Force -Path $dir | Out-Null; \
+         $setupPath = Join-Path $dir '{setup_name}'; \
+         $sumsPath = Join-Path $dir 'SHA256SUMS.txt'; \
+         $hdr = @{{ 'User-Agent' = 'Riceland-Updater' }}; \
+         Invoke-WebRequest -Uri '{setup_url}' -Headers $hdr -OutFile $setupPath -TimeoutSec 120; \
+         Invoke-WebRequest -Uri '{sums_url}' -Headers $hdr -OutFile $sumsPath -TimeoutSec 30; \
+         $expected = (Get-Content $sumsPath | Where-Object {{ $_ -like '* {setup_name}' }} | Select-Object -First 1).Split(' ')[0].Trim().ToLowerInvariant(); \
+         $actual = (Get-FileHash -Path $setupPath -Algorithm SHA256).Hash.ToLowerInvariant(); \
+         if (-not $expected -or $actual -ne $expected) {{ Remove-Item -Force -ErrorAction SilentlyContinue $setupPath; throw 'SHA256 checksum mismatch'; }} \
+         Start-Process -FilePath $setupPath -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-'"
+    );
+    let out = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &install_script,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Update failed: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            "Installer verification failed".into()
+        } else {
+            err
+        });
+    }
+    Ok(())
 }
 
 fn spawn_dock_exe(restarting: bool) {
@@ -197,7 +315,9 @@ fn main() {
             save_config,
             apply_preset,
             open_config_folder,
-            restart_dock
+            restart_dock,
+            check_for_updates,
+            install_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running Riceland Settings");

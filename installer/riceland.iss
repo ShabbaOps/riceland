@@ -48,6 +48,7 @@ Name: "{userstartup}\Riceland"; Filename: "{app}\riceland.exe"; WorkingDir: "{ap
 
 [Run]
 Filename: "{app}\riceland.exe"; Description: "Launch Riceland now"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\riceland.exe"; Parameters: "--restarting"; Flags: nowait skipifnotsilent
 
 [Code]
 procedure StopRicelandProcesses();

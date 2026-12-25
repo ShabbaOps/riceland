@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use windows::core::{w, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, RECT};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
@@ -14,9 +14,14 @@ use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, TerminateProcess, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_B,
+    VK_LWIN,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowThreadProcessId, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
-    SW_SHOW,
+    EnumWindows, GetClassNameW, GetWindowLongW, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow,
+    GWL_STYLE, SW_RESTORE, SW_SHOW, WS_CAPTION, WS_OVERLAPPEDWINDOW,
 };
 
 use crate::windows_tracker::launch_app;
@@ -25,7 +30,7 @@ use crate::windows_tracker::launch_app;
 pub struct TrayAppItem {
     pub name: String,
     pub exe_path: String,
-    pub pid: u32,
+    pub pids: Vec<u32>,
     pub is_riceland: bool,
 }
 
@@ -38,11 +43,12 @@ pub fn collect_running_tray_apps() -> Vec<TrayAppItem> {
 
     if let Ok(self_exe) = std::env::current_exe() {
         let p = self_exe.to_string_lossy().to_string();
+        let pid = std::process::id();
         seen_exes.insert("riceland.exe".into());
         items.push(TrayAppItem {
             name: "Riceland".into(),
             exe_path: p,
-            pid: std::process::id(),
+            pids: vec![pid],
             is_riceland: true,
         });
     }
@@ -57,13 +63,13 @@ pub fn collect_running_tray_apps() -> Vec<TrayAppItem> {
         if seen_exes.contains(&reg_fname) {
             continue;
         }
-        if let Some((pid, live_path)) = running.get(&reg_fname) {
+        if let Some((pids, live_path)) = running.get(&reg_fname) {
             seen_exes.insert(reg_fname.clone());
             let clean_name = clean_tooltip(&reg_tooltip, live_path);
             items.push(TrayAppItem {
                 name: clean_name,
                 exe_path: live_path.clone(),
-                pid: *pid,
+                pids: pids.clone(),
                 is_riceland: false,
             });
         }
@@ -99,12 +105,13 @@ fn clean_tooltip(raw_tooltip: &str, exe_path: &str) -> String {
         "wallpaper64" | "wallpaper32" => "Wallpaper Engine".into(),
         "whatsapp.root" => "WhatsApp".into(),
         "asusns" => "Sonic Suite".into(),
+        "twinkle tray" => "Twinkle Tray".into(),
         _ => stem.to_string(),
     }
 }
 
-fn enumerate_running_processes() -> HashMap<String, (u32, String)> {
-    let mut map: HashMap<String, (u32, String)> = HashMap::new();
+fn enumerate_running_processes() -> HashMap<String, (Vec<u32>, String)> {
+    let mut map: HashMap<String, (Vec<u32>, String)> = HashMap::new();
     unsafe {
         let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
             return map;
@@ -121,10 +128,10 @@ fn enumerate_running_processes() -> HashMap<String, (u32, String)> {
                     .position(|&c| c == 0)
                     .unwrap_or(entry.szExeFile.len());
                 let fname = String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase();
-                if let std::collections::hash_map::Entry::Vacant(e) = map.entry(fname) {
-                    if let Some(full) = query_process_path(entry.th32ProcessID) {
-                        e.insert((entry.th32ProcessID, full));
-                    }
+                if let Some((pids, _)) = map.get_mut(&fname) {
+                    pids.push(entry.th32ProcessID);
+                } else if let Some(full) = query_process_path(entry.th32ProcessID) {
+                    map.insert(fname, (vec![entry.th32ProcessID], full));
                 }
                 if Process32NextW(snap, &mut entry).is_err() {
                     break;
@@ -243,32 +250,75 @@ unsafe fn query_reg_string(hkey: HKEY, name: PCWSTR) -> Option<String> {
 }
 
 pub fn activate_tray_app(item: &TrayAppItem) {
+    let fname = Path::new(&item.exe_path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+
+    if fname == "twinkle tray.exe" && !item.exe_path.is_empty() {
+        launch_app(&item.exe_path, "--Overlay");
+        return;
+    }
+
     struct FindCtx {
-        pid: u32,
-        found: Option<HWND>,
+        pids: Vec<u32>,
+        best_visible: Option<HWND>,
+        best_hidden: Option<HWND>,
     }
     let mut ctx = FindCtx {
-        pid: item.pid,
-        found: None,
+        pids: item.pids.clone(),
+        best_visible: None,
+        best_hidden: None,
     };
 
     unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let ctx = &mut *(lparam.0 as *mut FindCtx);
         let mut wpid = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut wpid));
-        if wpid == ctx.pid {
-            let mut title = [0u16; 64];
-            if windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(hwnd, &mut title) > 0 {
-                ctx.found = Some(hwnd);
-                return BOOL(0);
-            }
+        if !ctx.pids.contains(&wpid) {
+            return BOOL(1);
+        }
+
+        let mut cls_buf = [0u16; 128];
+        let clen = GetClassNameW(hwnd, &mut cls_buf) as usize;
+        let cls = String::from_utf16_lossy(&cls_buf[..clen]);
+        if cls.contains("IME")
+            || cls.contains("NotifyIcon")
+            || cls.contains("PowerMonitor")
+            || cls.contains("SystemPreferences")
+            || cls.contains("MessageWindow")
+            || cls == "Chrome_WidgetWin_0"
+        {
+            return BOOL(1);
+        }
+
+        let mut title = [0u16; 128];
+        let tlen = GetWindowTextW(hwnd, &mut title) as usize;
+        if tlen == 0 {
+            return BOOL(1);
+        }
+
+        let mut rect = RECT::default();
+        let _ = GetWindowRect(hwnd, &mut rect);
+        let w = rect.right - rect.left;
+        let h = rect.bottom - rect.top;
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let has_frame = (style & (WS_OVERLAPPEDWINDOW.0 | WS_CAPTION.0)) != 0;
+
+        if IsWindowVisible(hwnd).as_bool() && (has_frame || (w >= 260 && h >= 180)) {
+            ctx.best_visible = Some(hwnd);
+            return BOOL(0);
+        }
+        if has_frame && w >= 260 && h >= 180 && ctx.best_hidden.is_none() {
+            ctx.best_hidden = Some(hwnd);
         }
         BOOL(1)
     }
 
     unsafe {
         let _ = EnumWindows(Some(cb), LPARAM(&mut ctx as *mut FindCtx as isize));
-        if let Some(hwnd) = ctx.found {
+        if let Some(hwnd) = ctx.best_visible.or(ctx.best_hidden) {
             if IsIconic(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
             } else {
@@ -284,11 +334,46 @@ pub fn activate_tray_app(item: &TrayAppItem) {
     }
 }
 
-pub fn terminate_tray_app(pid: u32) {
+pub fn open_native_tray_focus() {
+    std::thread::spawn(|| {
+        let keys: [VIRTUAL_KEY; 2] = [VK_LWIN, VK_B];
+        let mut inputs = Vec::with_capacity(4);
+        for &vk in &keys {
+            inputs.push(INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: vk,
+                        ..Default::default()
+                    },
+                },
+            });
+        }
+        for &vk in keys.iter().rev() {
+            inputs.push(INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: vk,
+                        dwFlags: KEYEVENTF_KEYUP,
+                        ..Default::default()
+                    },
+                },
+            });
+        }
+        unsafe {
+            let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+        }
+    });
+}
+
+pub fn terminate_tray_app(pids: &[u32]) {
     unsafe {
-        if let Ok(handle) = OpenProcess(PROCESS_TERMINATE, false, pid) {
-            let _ = TerminateProcess(handle, 0);
-            let _ = CloseHandle(handle);
+        for &pid in pids {
+            if let Ok(handle) = OpenProcess(PROCESS_TERMINATE, false, pid) {
+                let _ = TerminateProcess(handle, 0);
+                let _ = CloseHandle(handle);
+            }
         }
     }
 }
