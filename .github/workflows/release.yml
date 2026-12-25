@@ -1,0 +1,167 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+      publish_release:
+        description: "Publish a GitHub Release with installer and portable ZIP"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  security-check:
+    name: Security Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks
+        uses: gitleaks/gitleaks-action@v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@cargo-audit
+
+      - name: Audit Cargo.lock
+        run: cargo audit
+
+  release-windows:
+    name: Build & Package Windows Release
+    needs: security-check
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Resolve Version
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $tag = "${{ inputs.tag }}".Trim()
+          } else {
+            $tag = "${{ github.ref_name }}".Trim()
+          }
+          $version = $tag.TrimStart("v")
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Packaging Riceland $tag (version $version)"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: crates/riceland-settings/package-lock.json
+
+      - name: Build Settings Frontend
+        working-directory: crates/riceland-settings
+        run: |
+          npm ci
+          npm run build
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build Release Binaries
+        run: cargo build --release --workspace
+
+      - name: Build Windows Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue)?.Source
+          if (-not $iscc) {
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "Inno Setup (ISCC.exe) not found on runner."
+          }
+          & $iscc "/DAppVersion=${{ steps.meta.outputs.version }}" "installer\riceland.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Portable ZIP
+        shell: pwsh
+        run: |
+          $version = "${{ steps.meta.outputs.version }}"
+          $stage = "dist\portable"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target\release\riceland.exe" "$stage\"
+          Copy-Item "target\release\riceland-settings.exe" "$stage\"
+          Copy-Item "assets\riceland.ico" "$stage\"
+          Copy-Item "LICENSE" "$stage\LICENSE.txt"
+          Copy-Item "README.md" "$stage\README.md"
+          Compress-Archive -Path "$stage\*" -DestinationPath "dist\Riceland-$version-portable-windows-x64.zip" -Force
+          Remove-Item -Recurse -Force $stage
+
+      - name: Generate SHA256 Checksums
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem -Path dist -File | Sort-Object Name
+          $lines = foreach ($f in $files) {
+            $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($f.Name)"
+          }
+          $lines | Set-Content -Path "dist\SHA256SUMS.txt" -Encoding ascii
+          Get-Content "dist\SHA256SUMS.txt"
+
+      - name: Upload Release Artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: riceland-release-${{ steps.meta.outputs.version }}
+          path: |
+            dist\Riceland-*-Setup-x64.exe
+            dist\Riceland-*-portable-windows-x64.zip
+            dist\SHA256SUMS.txt
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' || inputs.publish_release == true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $version = "${{ steps.meta.outputs.version }}"
+          $installer = "dist\Riceland-$version-Setup-x64.exe"
+          $zip = "dist\Riceland-$version-portable-windows-x64.zip"
+          $sums = "dist\SHA256SUMS.txt"
+
+          $notes = @(
+            "## Install Riceland $tag",
+            "",
+            "- **Installer (recommended):** Download ``Riceland-$version-Setup-x64.exe`` and run it. Installs to ``%LocalAppData%\Programs\Riceland``, adds Start Menu shortcuts, optional launch-at-startup, and cleanly restores the Windows taskbar if uninstalled.",
+            "- **Portable:** Download ``Riceland-$version-portable-windows-x64.zip``, extract anywhere, and run ``riceland.exe``."
+          ) -join "`n"
+
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
+          gh release view $tag --json tagName *> $null
+          $releaseExists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prevEap
+
+          if ($releaseExists) {
+            gh release upload $tag $installer $zip $sums --clobber
+          } else {
+            gh release create $tag $installer $zip $sums `
+              --title "Riceland $tag" `
+              --notes $notes `
+              --generate-notes
+          }

@@ -5,6 +5,7 @@
 # Node / Tauri frontend build outputs
 node_modules/
 crates/riceland-settings/dist/
+/dist/
 
 # Logs & temporary files
 *.log
