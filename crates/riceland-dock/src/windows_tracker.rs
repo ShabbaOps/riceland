@@ -15,10 +15,11 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowRect,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, PostMessageW,
-    SetForegroundWindow, ShowWindow, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, SW_MINIMIZE, SW_RESTORE,
-    SW_SHOWNORMAL, WM_CLOSE, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_THICKFRAME,
+    EnumChildWindows, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongW,
+    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed,
+    PostMessageW, SetForegroundWindow, ShowWindow, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, SW_MINIMIZE,
+    SW_RESTORE, SW_SHOWNORMAL, WM_CLOSE, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    WS_THICKFRAME,
 };
 
 #[derive(Debug, Clone)]
@@ -101,7 +102,7 @@ unsafe extern "system" fn enum_win_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     }
 
     let owner = GetWindow(hwnd, GW_OWNER).unwrap_or_default();
-    if !owner.0.is_null() && !is_app {
+    if !owner.0.is_null() && !is_app && IsWindowVisible(owner).as_bool() {
         return BOOL(1);
     }
 
@@ -143,12 +144,25 @@ unsafe extern "system" fn enum_win_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     }
     let title = String::from_utf16_lossy(&title_buf[..tlen]);
 
-    let exe_path = query_exe_path(pid).unwrap_or_default();
-    let exe_name = Path::new(&exe_path)
+    let mut exe_path = query_exe_path(pid).unwrap_or_default();
+    let mut exe_name = Path::new(&exe_path)
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_lowercase();
+
+    if exe_name == "applicationframehost.exe" {
+        if let Some(child_pid) = find_uwp_child_pid(hwnd, pid) {
+            if let Some(real_path) = query_exe_path(child_pid) {
+                exe_name = Path::new(&real_path)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                exe_path = real_path;
+            }
+        }
+    }
 
     if matches!(
         exe_name.as_str(),
@@ -203,6 +217,36 @@ struct EnumCtx {
     my_pid: u32,
     fg_hwnd: isize,
     out: Vec<TrackedWindow>,
+}
+
+#[repr(C)]
+struct UwpChildCtx {
+    frame_pid: u32,
+    found_pid: u32,
+}
+
+unsafe extern "system" fn uwp_child_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let ctx = &mut *(lparam.0 as *mut UwpChildCtx);
+    let mut pid: u32 = 0;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid != 0 && pid != ctx.frame_pid {
+        ctx.found_pid = pid;
+        return BOOL(0);
+    }
+    BOOL(1)
+}
+
+unsafe fn find_uwp_child_pid(frame_hwnd: HWND, frame_pid: u32) -> Option<u32> {
+    let mut ctx = UwpChildCtx {
+        frame_pid,
+        found_pid: 0,
+    };
+    let _ = EnumChildWindows(
+        frame_hwnd,
+        Some(uwp_child_proc),
+        LPARAM(&mut ctx as *mut UwpChildCtx as isize),
+    );
+    (ctx.found_pid != 0).then_some(ctx.found_pid)
 }
 
 unsafe fn query_exe_path(pid: u32) -> Option<String> {
@@ -316,8 +360,10 @@ pub fn build_dock_items_for_monitor(
             if matched_hwnds.contains(&w.hwnd) {
                 continue;
             }
-            let group_key = if !w.exe_name.is_empty() {
+            let group_key = if !w.exe_name.is_empty() && w.exe_name != "applicationframehost.exe" {
                 format!("run:{}", w.exe_name)
+            } else if w.exe_name == "applicationframehost.exe" {
+                format!("run:uwp:{}", w.title.to_lowercase())
             } else {
                 format!("run:hwnd:{}", w.hwnd)
             };

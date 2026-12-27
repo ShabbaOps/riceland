@@ -10,6 +10,7 @@ crates/riceland-settings/dist/
 # Logs & temporary files
 *.log
 *.tmp
+graphify-out/
 
 # OS & Editor files
 .DS_Store

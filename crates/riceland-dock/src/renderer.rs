@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 
 use chrono::Local;
-use riceland_core::{AppearanceConfig, BackdropStyle, ColorRgba, Config, DockModule};
-use windows::core::{w, Interface, PCWSTR};
+use riceland_core::{ColorRgba, Config, DockModule};
+use windows::core::{w, Interface};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -51,7 +51,6 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn, HRGN};
-use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::Controls::MARGINS;
 
 use crate::icons::{IconBitmap, IconCache};
@@ -61,38 +60,7 @@ use crate::usage::ToolUsage;
 use crate::visualizer::CachedLayeredDib;
 use crate::windows_tracker::DockItem;
 
-#[repr(C)]
-struct AccentPolicy {
-    accent_state: i32,
-    accent_flags: u32,
-    gradient_color: u32,
-    animation_id: i32,
-}
-
-#[repr(C)]
-struct WindowCompositionAttribData {
-    attrib: u32,
-    pv_data: *mut c_void,
-    cb_data: usize,
-}
-
-type SetWindowCompositionAttributeFn =
-    unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> i32;
-
-const WCA_ACCENT_POLICY: u32 = 19;
-const ACCENT_DISABLED: i32 = 0;
-const ACCENT_ENABLE_BLURBEHIND: i32 = 3;
-const ACCENT_ENABLE_ACRYLICBLURBEHIND: i32 = 4;
-
-pub fn apply_window_backdrop(
-    hwnd: HWND,
-    appearance: &AppearanceConfig,
-    width_px: i32,
-    height_px: i32,
-    floating: bool,
-    corner_radius_px: i32,
-    collapsed: bool,
-) {
+pub fn apply_window_backdrop(hwnd: HWND, width_px: i32, height_px: i32, corner_radius_px: i32) {
     unsafe {
         let margins = MARGINS {
             cxLeftWidth: -1,
@@ -110,7 +78,7 @@ pub fn apply_window_backdrop(
             std::mem::size_of::<i32>() as u32,
         );
 
-        let pref = if collapsed || !floating || corner_radius_px <= 0 {
+        let pref = if corner_radius_px <= 0 {
             DWMWCP_DONOTROUND
         } else {
             DWMWCP_ROUND
@@ -122,54 +90,12 @@ pub fn apply_window_backdrop(
             std::mem::size_of_val(&pref) as u32,
         );
 
-        if collapsed {
-            let diam = height_px.max(2);
-            let rgn = CreateRoundRectRgn(0, 0, width_px + 1, height_px + 1, diam, diam);
-            let _ = SetWindowRgn(hwnd, rgn, true);
-        } else if floating && corner_radius_px > 10 && appearance.backdrop == BackdropStyle::Solid {
+        if corner_radius_px > 10 {
             let diam = (corner_radius_px * 2).min(height_px);
             let rgn = CreateRoundRectRgn(0, 0, width_px + 1, height_px + 1, diam, diam);
             let _ = SetWindowRgn(hwnd, rgn, true);
         } else {
             let _ = SetWindowRgn(hwnd, HRGN::default(), true);
-        }
-
-        if let Ok(user32) = GetModuleHandleW(w!("user32.dll")) {
-            if let Some(proc_addr) =
-                GetProcAddress(user32, windows::core::s!("SetWindowCompositionAttribute"))
-            {
-                let func: SetWindowCompositionAttributeFn = std::mem::transmute(proc_addr);
-                let (state, flags, color) = if collapsed
-                    || appearance.backdrop == BackdropStyle::Solid
-                {
-                    (ACCENT_DISABLED, 0u32, 0u32)
-                } else {
-                    let mut bg = ColorRgba::from_hex(&appearance.background_color);
-                    if bg.a < 0.04 {
-                        bg.a = 0.04;
-                    }
-                    match appearance.backdrop {
-                        BackdropStyle::Acrylic => {
-                            (ACCENT_ENABLE_ACRYLICBLURBEHIND, 2u32, bg.to_abgr_u32())
-                        }
-                        BackdropStyle::Blur => (ACCENT_ENABLE_BLURBEHIND, 0u32, bg.to_abgr_u32()),
-                        BackdropStyle::Solid => (ACCENT_DISABLED, 0u32, 0u32),
-                    }
-                };
-
-                let mut policy = AccentPolicy {
-                    accent_state: state,
-                    accent_flags: flags,
-                    gradient_color: color,
-                    animation_id: 0,
-                };
-                let mut data = WindowCompositionAttribData {
-                    attrib: WCA_ACCENT_POLICY,
-                    pv_data: &mut policy as *mut AccentPolicy as *mut c_void,
-                    cb_data: std::mem::size_of::<AccentPolicy>(),
-                };
-                let _ = func(hwnd, &mut data);
-            }
         }
     }
 }
@@ -813,6 +739,9 @@ pub struct DockSurface {
     brush_b: ID2D1SolidColorBrush,
     bitmaps: HashMap<String, ID2D1Bitmap>,
     last_cover_key: String,
+    last_cover_bmp: Option<ID2D1Bitmap>,
+    cached_clock_min: i64,
+    cached_clock_wide: Vec<u16>,
 }
 
 impl DockSurface {
@@ -856,6 +785,9 @@ impl DockSurface {
             brush_b,
             bitmaps: HashMap::new(),
             last_cover_key: String::new(),
+            last_cover_bmp: None,
+            cached_clock_min: i64::MIN,
+            cached_clock_wide: Vec::new(),
         })
     }
 
@@ -939,6 +871,7 @@ impl DockSurface {
         hover_amounts: &[f32],
         hover_widget: HoverWidget,
         active_panel: ActivePanel,
+        drag_visual: Option<(&str, f32)>,
         icon_cache: &mut IconCache,
     ) -> bool {
         match &mut self.backend {
@@ -968,17 +901,21 @@ impl DockSurface {
         if content_t > 0.01 {
             resolved_icons.reserve(items.len());
             for item in items {
-                let icon_key = if !item.exe_path.is_empty() {
-                    item.exe_path.to_lowercase()
+                let lookup_key = if !item.exe_path.is_empty() {
+                    item.exe_path.as_str()
                 } else {
-                    item.key.clone()
+                    item.key.as_str()
                 };
-                let bmp = if let Some(wh) = item.primary_hwnd() {
-                    icon_cache.get_for_window(wh, &item.exe_path)
+                if let Some(existing) = self.bitmaps.get(lookup_key) {
+                    resolved_icons.push(Some(existing.clone()));
                 } else {
-                    icon_cache.get_for_path(&item.exe_path)
-                };
-                resolved_icons.push(self.get_or_upload_bitmap(&icon_key, &bmp));
+                    let bmp = if let Some(wh) = item.primary_hwnd() {
+                        icon_cache.get_for_window(wh, &item.exe_path)
+                    } else {
+                        icon_cache.get_for_path(&item.exe_path)
+                    };
+                    resolved_icons.push(self.get_or_upload_bitmap(lookup_key, &bmp));
+                }
             }
             if layout.media.is_some() {
                 if media.cover_key != self.last_cover_key {
@@ -987,10 +924,28 @@ impl DockSurface {
                             .remove(&format!("cover:{}", self.last_cover_key));
                     }
                     self.last_cover_key = media.cover_key.clone();
+                    self.last_cover_bmp = media.cover_art.as_ref().and_then(|bmp| {
+                        self.get_or_upload_bitmap(&format!("cover:{}", media.cover_key), bmp)
+                    });
+                } else if self.last_cover_bmp.is_none() {
+                    if let Some(ref bmp) = media.cover_art {
+                        self.last_cover_bmp =
+                            self.get_or_upload_bitmap(&format!("cover:{}", media.cover_key), bmp);
+                    }
                 }
-                media_cover_bmp = media.cover_art.as_ref().and_then(|bmp| {
-                    self.get_or_upload_bitmap(&format!("cover:{}", media.cover_key), bmp)
-                });
+                media_cover_bmp = self.last_cover_bmp.clone();
+            }
+        }
+
+        if layout.clock_rect.is_some() && content_t > 0.01 {
+            let now = Local::now();
+            let cur_min = now.timestamp().div_euclid(60);
+            if cur_min != self.cached_clock_min {
+                self.cached_clock_min = cur_min;
+                let formatted = now.format("%I:%M %p").to_string();
+                let trimmed = formatted.trim_start_matches('0');
+                self.cached_clock_wide.clear();
+                self.cached_clock_wide.extend(trimmed.encode_utf16());
             }
         }
 
@@ -1044,12 +999,7 @@ impl DockSurface {
             let pill_a = config.appearance.bar_opacity.clamp(0.0, 1.0);
 
             let dock_opacity = config.appearance.dock_opacity.clamp(0.0, 1.0);
-            let backdrop_mult = match config.appearance.backdrop {
-                BackdropStyle::Solid => 1.0,
-                BackdropStyle::Acrylic => 0.78,
-                BackdropStyle::Blur => 0.86,
-            };
-            let target_alpha = (bg_col.a * backdrop_mult * dock_opacity).clamp(0.0, 1.0);
+            let target_alpha = (bg_col.a * dock_opacity).clamp(0.0, 1.0);
             let fill_col = D2D1_COLOR_F {
                 r: pill_r + (bg_col.r - pill_r) * k_bg,
                 g: pill_g + (bg_col.g - pill_g) * k_bg,
@@ -1057,11 +1007,7 @@ impl DockSurface {
                 a: pill_a + (target_alpha - pill_a) * k_bg,
             };
 
-            let target_rad = if !config.layout.floating {
-                0.0
-            } else {
-                config.layout.corner_radius.min(cur_h * 0.5)
-            };
+            let target_rad = config.layout.corner_radius.min(cur_h * 0.5);
             let cur_rad = (cur_h * 0.5) + (target_rad - cur_h * 0.5) * k_bg;
 
             let bg_rect = D2D1_ROUNDED_RECT {
@@ -1077,6 +1023,17 @@ impl DockSurface {
 
             self.brush_a.SetColor(&fill_col);
             rt.FillRoundedRectangle(&bg_rect, &self.brush_a);
+
+            if k_bg < 0.85 && pill_a > 0.08 {
+                let rim_a = 0.22 * pill_a * (1.0 - k_bg).clamp(0.0, 1.0);
+                self.brush_a.SetColor(&D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: rim_a,
+                });
+                rt.DrawRoundedRectangle(&bg_rect, &self.brush_a, 0.75, None);
+            }
 
             if content_t > 0.01 {
                 let cur_cx = (cur_rect_dip.left + cur_rect_dip.right) * 0.5;
@@ -1251,18 +1208,48 @@ impl DockSurface {
                 }
 
                 let base_icon_sz = config.layout.icon_size.clamp(18.0, h - 10.0);
+                let mut dragged_overlay: Option<(Option<ID2D1Bitmap>, f32, f32)> = None;
                 for slot in &layout.slots {
                     let idx = slot.index;
                     let Some(item) = items.get(idx) else {
                         continue;
                     };
+                    let is_dragged = drag_visual.is_some_and(|(dk, _)| dk == item.key);
                     let hover_t = hover_amounts
                         .get(idx)
                         .copied()
                         .unwrap_or(0.0)
                         .clamp(0.0, 1.0);
                     let cx = (slot.rect.left + slot.rect.right) * 0.5;
-                    let cy = (slot.rect.top + slot.rect.bottom) * 0.5 - 1.5;
+                    let cy = (slot.rect.top + slot.rect.bottom) * 0.5 - 1.5 - 1.8 * hover_t;
+
+                    if is_dragged {
+                        self.brush_a.SetColor(&D2D1_COLOR_F {
+                            r: accent_col.r,
+                            g: accent_col.g,
+                            b: accent_col.b,
+                            a: 0.22,
+                        });
+                        let placeholder = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: slot.rect.left + 2.0,
+                                top: slot.rect.top + 2.0,
+                                right: slot.rect.right - 2.0,
+                                bottom: slot.rect.bottom - 2.0,
+                            },
+                            radiusX: 7.0,
+                            radiusY: 7.0,
+                        };
+                        rt.DrawRoundedRectangle(&placeholder, &self.brush_a, 1.2, None);
+                        if let Some((_, drag_x)) = drag_visual {
+                            let max_slot_icon =
+                                (slot.rect.right - slot.rect.left - 4.0).min(h - 10.0);
+                            let sz = base_icon_sz.min(max_slot_icon);
+                            let bmp = resolved_icons.get(idx).and_then(|b| b.clone());
+                            dragged_overlay = Some((bmp, drag_x, (sz * 1.1).min(h - 6.0)));
+                        }
+                        continue;
+                    }
 
                     let tile_alpha = if item.is_focused {
                         0.95
@@ -1344,6 +1331,51 @@ impl DockSurface {
                     }
                 }
 
+                if let Some((bmp_opt, dx, draw_sz)) = dragged_overlay {
+                    let clamped_x = dx.clamp(16.0, (fw - 16.0).max(16.0));
+                    let cy = h * 0.5 - 2.0;
+                    let half = draw_sz * 0.5 + 4.0;
+                    let pill = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: clamped_x - half,
+                            top: (cy - half).max(2.0),
+                            right: clamped_x + half,
+                            bottom: (cy + half).min(h - 2.0),
+                        },
+                        radiusX: 8.0,
+                        radiusY: 8.0,
+                    };
+                    self.brush_a.SetColor(&D2D1_COLOR_F {
+                        r: hover_col.r,
+                        g: hover_col.g,
+                        b: hover_col.b,
+                        a: 0.94,
+                    });
+                    rt.FillRoundedRectangle(&pill, &self.brush_a);
+                    self.brush_a.SetColor(&D2D1_COLOR_F {
+                        r: accent_col.r,
+                        g: accent_col.g,
+                        b: accent_col.b,
+                        a: 0.85,
+                    });
+                    rt.DrawRoundedRectangle(&pill, &self.brush_a, 1.2, None);
+                    if let Some(bitmap) = bmp_opt {
+                        let icon_rect = D2D_RECT_F {
+                            left: clamped_x - draw_sz * 0.5,
+                            top: cy - draw_sz * 0.5,
+                            right: clamped_x + draw_sz * 0.5,
+                            bottom: cy + draw_sz * 0.5,
+                        };
+                        rt.DrawBitmap(
+                            &bitmap,
+                            Some(&icon_rect),
+                            1.0,
+                            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                            None,
+                        );
+                    }
+                }
+
                 if let Some(ur) = layout.usage_rect {
                     let is_on = active_panel == ActivePanel::Usage;
                     if hover_widget == HoverWidget::Usage || is_on {
@@ -1392,13 +1424,10 @@ impl DockSurface {
                         };
                         rt.FillRoundedRectangle(&bg, &self.brush_a);
                     }
-                    let time_str = Local::now().format("%I:%M %p").to_string();
-                    let time_str = time_str.trim_start_matches('0').to_string();
-                    let wide: Vec<u16> = time_str.encode_utf16().collect();
                     self.brush_a
                         .SetColor(&to_d2d(if is_on { accent_col } else { text_col }));
                     rt.DrawText(
-                        &wide,
+                        &self.cached_clock_wide,
                         &d2d.clock_format,
                         &clock_rect,
                         &self.brush_a,
@@ -1449,6 +1478,31 @@ impl DockSurface {
                     config.appearance.border_width,
                     None,
                 );
+
+                let sheen_a = 0.11 * ((t - 0.25) / 0.65).clamp(0.0, 1.0) * dock_opacity;
+                if sheen_a > 0.008 && cur_w > cur_rad * 2.0 + 12.0 {
+                    self.brush_a.SetColor(&D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: sheen_a,
+                    });
+                    let top_y = cur_rect_dip.top + inset + 0.75;
+                    let pad_x = (cur_rad * 0.75).max(8.0);
+                    rt.DrawLine(
+                        D2D_POINT_2F {
+                            x: cur_rect_dip.left + pad_x,
+                            y: top_y,
+                        },
+                        D2D_POINT_2F {
+                            x: cur_rect_dip.right - pad_x,
+                            y: top_y,
+                        },
+                        &self.brush_a,
+                        0.75,
+                        None,
+                    );
+                }
             }
 
             let ok = rt.EndDraw(None, None).is_ok();
@@ -2426,9 +2480,4 @@ fn to_d2d(c: ColorRgba) -> D2D1_COLOR_F {
 
 pub fn rect_contains(rect: &D2D_RECT_F, x: f32, y: f32) -> bool {
     x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom
-}
-
-#[allow(dead_code)]
-pub fn pcwstr_unused(_: PCWSTR, _: RECT) {
-    let _ = ID2D1Bitmap::IID;
 }

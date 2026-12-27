@@ -12,19 +12,13 @@ pub enum WindowFilterMode {
     PerDisplay,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Alignment {
-    Center,
-    Left,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BackdropStyle {
-    Solid,
-    Acrylic,
-    Blur,
+pub enum VisualizerDisplayMode {
+    #[default]
+    AudioDisplay,
+    AllDisplays,
+    PrimaryOnly,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,11 +35,13 @@ pub struct PinnedApp {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MultiMonitorConfig {
     #[serde(default)]
-    pub show_on_all_displays: Option<bool>,
-    #[serde(default)]
     pub window_filter_mode: Option<WindowFilterMode>,
     #[serde(default)]
     pub disabled_monitors: Vec<String>,
+    #[serde(default)]
+    pub visualizer_display_mode: VisualizerDisplayMode,
+    #[serde(default)]
+    pub visualizer_disabled_monitors: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -62,10 +58,6 @@ pub enum DockModule {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LayoutConfig {
-    #[serde(default)]
-    pub alignment: Option<Alignment>,
-    #[serde(default = "default_true")]
-    pub floating: bool,
     #[serde(default = "default_true")]
     pub fullscreen_work_area: bool,
     #[serde(default = "default_true")]
@@ -175,8 +167,6 @@ fn default_corner_radius() -> f32 {
 impl Default for LayoutConfig {
     fn default() -> Self {
         Self {
-            alignment: Some(Alignment::Center),
-            floating: true,
             fullscreen_work_area: true,
             hover_expand: true,
             hover_threshold: default_hover_threshold(),
@@ -207,8 +197,6 @@ impl Default for LayoutConfig {
 pub struct AppearanceConfig {
     #[serde(default = "default_preset")]
     pub preset: String,
-    #[serde(default = "default_backdrop")]
-    pub backdrop: BackdropStyle,
     #[serde(default = "default_dock_opacity")]
     pub dock_opacity: f32,
     #[serde(default = "default_bar_preset")]
@@ -239,9 +227,6 @@ pub struct AppearanceConfig {
 
 fn default_preset() -> String {
     "obsidian".to_string()
-}
-fn default_backdrop() -> BackdropStyle {
-    BackdropStyle::Solid
 }
 fn default_dock_opacity() -> f32 {
     0.94
@@ -284,7 +269,6 @@ impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
             preset: default_preset(),
-            backdrop: default_backdrop(),
             dock_opacity: default_dock_opacity(),
             bar_preset: default_bar_preset(),
             bar_color: None,
@@ -539,8 +523,6 @@ pub struct Config {
     #[serde(default = "default_true")]
     pub hide_native_taskbar: bool,
     #[serde(default = "default_true")]
-    pub follow_windows_settings: bool,
-    #[serde(default = "default_true")]
     pub auto_update: bool,
     #[serde(default)]
     pub multi_monitor: MultiMonitorConfig,
@@ -563,7 +545,6 @@ impl Default for Config {
         Self {
             enabled: true,
             hide_native_taskbar: true,
-            follow_windows_settings: true,
             auto_update: true,
             multi_monitor: MultiMonitorConfig::default(),
             layout: LayoutConfig::default(),
@@ -633,34 +614,16 @@ impl ColorRgba {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EffectiveSettings {
-    pub show_on_all_displays: bool,
     pub window_filter_mode: WindowFilterMode,
-    pub alignment: Alignment,
 }
 
 impl EffectiveSettings {
     pub fn resolve(config: &Config, win: &WindowsTaskbarSettings) -> Self {
-        if config.follow_windows_settings {
-            Self {
-                show_on_all_displays: config
-                    .multi_monitor
-                    .show_on_all_displays
-                    .unwrap_or(win.mm_taskbar_enabled),
-                window_filter_mode: config
-                    .multi_monitor
-                    .window_filter_mode
-                    .unwrap_or(win.mm_taskbar_mode),
-                alignment: Alignment::Center,
-            }
-        } else {
-            Self {
-                show_on_all_displays: config.multi_monitor.show_on_all_displays.unwrap_or(true),
-                window_filter_mode: config
-                    .multi_monitor
-                    .window_filter_mode
-                    .unwrap_or(WindowFilterMode::PerDisplay),
-                alignment: Alignment::Center,
-            }
+        Self {
+            window_filter_mode: config
+                .multi_monitor
+                .window_filter_mode
+                .unwrap_or(win.mm_taskbar_mode),
         }
     }
 }

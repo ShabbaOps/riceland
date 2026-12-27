@@ -3,6 +3,7 @@
 mod context_menu;
 mod control_center;
 mod dock_window;
+mod events;
 mod icons;
 mod media;
 mod monitors;
@@ -40,10 +41,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, TranslateMessage, MSG,
 };
 
-use crate::dock_window::{
-    init_and_create_controller, post_to_controller, WM_APP_CONFIG_CHANGED,
-    WM_APP_WIN_SETTINGS_CHANGED,
-};
+use crate::dock_window::init_and_create_controller;
+use crate::events::{post_to_controller, WM_APP_CONFIG_CHANGED, WM_APP_WIN_SETTINGS_CHANGED};
 use crate::taskbar::{restore_native_taskbars, TaskbarGuard};
 
 fn main() {

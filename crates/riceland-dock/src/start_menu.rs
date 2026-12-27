@@ -34,10 +34,12 @@ pub fn index_start_menu_apps() -> Vec<StartAppEntry> {
 
     let mut roots = Vec::new();
     if let Ok(pd) = std::env::var("ProgramData") {
-        roots.push(PathBuf::from(pd).join(r"Microsoft\Windows\Start Menu\Programs"));
+        roots.push(PathBuf::from(&pd).join(r"Microsoft\Windows\Start Menu\Programs"));
+        roots.push(PathBuf::from(pd).join(r"Microsoft\Windows\Start Menu"));
     }
     if let Ok(ad) = std::env::var("APPDATA") {
-        roots.push(PathBuf::from(ad).join(r"Microsoft\Windows\Start Menu\Programs"));
+        roots.push(PathBuf::from(&ad).join(r"Microsoft\Windows\Start Menu\Programs"));
+        roots.push(PathBuf::from(ad).join(r"Microsoft\Windows\Start Menu"));
     }
     for root in roots {
         walk_shortcuts(&root, &mut seen, &mut apps);
@@ -51,15 +53,46 @@ pub fn index_start_menu_apps() -> Vec<StartAppEntry> {
 
 fn should_skip_name(lower: &str) -> bool {
     lower.is_empty()
-        || lower.contains("uninstall")
+        || lower == "uninstall"
+        || lower.starts_with("uninstall ")
+        || lower.ends_with(" uninstall")
+        || lower.starts_with("remove ")
         || lower.contains("readme")
-        || lower.contains("help")
-        || lower.contains("manual")
-        || lower.contains("license")
-        || lower.contains("website")
         || lower.contains("release notes")
         || lower.contains("documentation")
+        || lower.contains("on the web")
+        || lower.contains("website")
+        || lower.contains("license")
+        || lower.contains("eula")
+        || lower.contains("manual")
+        || lower.contains("faq")
+        || lower.contains("support center")
+        || (lower.ends_with(" help") && lower != "get help")
         || lower.contains("sdk ")
+}
+
+fn is_app_protocol_url_file(path: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(path) else {
+        return false;
+    };
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed
+            .strip_prefix("URL=")
+            .or_else(|| trimmed.strip_prefix("url="))
+        {
+            let target = rest.trim().to_lowercase();
+            if target.is_empty()
+                || target.starts_with("http://")
+                || target.starts_with("https://")
+                || target.starts_with("mailto:")
+            {
+                return false;
+            }
+            return target.contains("://") || target.ends_with(".exe");
+        }
+    }
+    false
 }
 
 fn walk_shortcuts(dir: &Path, seen: &mut HashSet<String>, out: &mut Vec<StartAppEntry>) {
@@ -74,16 +107,24 @@ fn walk_shortcuts(dir: &Path, seen: &mut HashSet<String>, out: &mut Vec<StartApp
                 .and_then(|s| s.to_str())
                 .unwrap_or("")
                 .to_lowercase();
-            if folder_name.contains("startup") || folder_name.contains("accessibility") {
+            if folder_name.contains("startup") {
                 continue;
             }
             walk_shortcuts(&path, seen, out);
-        } else if path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.eq_ignore_ascii_case("lnk"))
-            .unwrap_or(false)
-        {
+        } else {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            let valid = match ext.as_str() {
+                "lnk" => true,
+                "url" => is_app_protocol_url_file(&path),
+                _ => false,
+            };
+            if !valid {
+                continue;
+            }
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };

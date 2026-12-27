@@ -12,7 +12,7 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 
-use crate::dock_window::{post_to_controller, WM_APP_WIDGETS_UPDATED};
+use crate::events::{post_to_controller, WM_APP_WIDGETS_UPDATED};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolUsage {

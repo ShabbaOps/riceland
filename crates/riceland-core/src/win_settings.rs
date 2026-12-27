@@ -5,13 +5,12 @@ use windows::Win32::System::Registry::{
     REG_DWORD, REG_VALUE_TYPE,
 };
 
-use crate::config::{Alignment, WindowFilterMode};
+use crate::config::WindowFilterMode;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowsTaskbarSettings {
     pub mm_taskbar_enabled: bool,
     pub mm_taskbar_mode: WindowFilterMode,
-    pub alignment: Alignment,
     pub auto_hide: bool,
 }
 
@@ -20,7 +19,6 @@ impl Default for WindowsTaskbarSettings {
         Self {
             mm_taskbar_enabled: true,
             mm_taskbar_mode: WindowFilterMode::AllDisplays,
-            alignment: Alignment::Center,
             auto_hide: false,
         }
     }
@@ -50,13 +48,6 @@ impl WindowsTaskbarSettings {
                         1 => WindowFilterMode::PrimaryAllSecondaryLocal,
                         2 => WindowFilterMode::PerDisplay,
                         _ => WindowFilterMode::AllDisplays,
-                    };
-                }
-                if let Some(v) = query_dword(hkey, w!("TaskbarAl")) {
-                    settings.alignment = if v == 0 {
-                        Alignment::Left
-                    } else {
-                        Alignment::Center
                     };
                 }
                 let _ = RegCloseKey(hkey);

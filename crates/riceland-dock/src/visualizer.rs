@@ -1,27 +1,40 @@
+use std::collections::HashMap;
 use std::f32::consts::PI;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use riceland_core::{ColorRgba, Config};
-use windows::Win32::Foundation::{COLORREF, HWND, POINT, SIZE};
+use riceland_core::ColorRgba;
+use windows::core::Interface;
+use windows::Win32::Foundation::{CloseHandle, BOOL, COLORREF, HWND, LPARAM, POINT, RECT, SIZE};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
-    AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
-    HBITMAP, HDC, HGDIOBJ,
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, MonitorFromRect,
+    MonitorFromWindow, ReleaseDC, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
+    MONITOR_DEFAULTTONEAREST,
 };
+use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::{
-    eMultimedia, eRender, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
-    MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
-    AUDCLNT_STREAMFLAGS_LOOPBACK, WAVEFORMATEX,
+    eMultimedia, eRender, AudioSessionStateActive, IAudioCaptureClient, IAudioClient,
+    IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, MMDeviceEnumerator,
+    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
+    WAVEFORMATEX,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
     COINIT_MULTITHREADED,
 };
-use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindow, GetWindowLongW, GetWindowPlacement, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, UpdateLayeredWindow, GWL_EXSTYLE,
+    GW_OWNER, ULW_ALPHA, WINDOWPLACEMENT, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+};
 
-use crate::dock_window::{post_to_controller, WM_APP_VIZ_WAKE};
+use crate::events::{post_to_controller, WM_APP_VIZ_WAKE};
 
 pub const NUM_BARS: usize = 32;
 const FFT_N: usize = 512;
@@ -30,6 +43,7 @@ const FFT_N: usize = 512;
 pub struct SpectrumState {
     pub bars: [f32; NUM_BARS],
     pub active: bool,
+    pub active_audio_pids: Vec<u32>,
 }
 
 impl Default for SpectrumState {
@@ -37,6 +51,7 @@ impl Default for SpectrumState {
         Self {
             bars: [0.0; NUM_BARS],
             active: false,
+            active_audio_pids: Vec::new(),
         }
     }
 }
@@ -113,7 +128,15 @@ pub fn start_visualizer_thread(shared: Arc<Mutex<SpectrumState>>, enabled: Arc<A
             }
 
             let stream = init_wasapi_loopback();
-            let Some((client, capture, sample_rate, channels, is_float, bits_per_sample)) = stream
+            let Some((
+                client,
+                capture,
+                session_mgr,
+                sample_rate,
+                channels,
+                is_float,
+                bits_per_sample,
+            )) = stream
             else {
                 std::thread::sleep(Duration::from_millis(800));
                 continue;
@@ -134,6 +157,7 @@ pub fn start_visualizer_thread(shared: Arc<Mutex<SpectrumState>>, enabled: Arc<A
             let mut local = SpectrumState::default();
             let mut was_active = false;
             let mut silent_ticks: u32 = 0;
+            let mut pid_poll_tick: u32 = 0;
             let mut agc_env: f32 = 0.08;
             let mut re = [0.0f32; FFT_N];
             let mut im = [0.0f32; FFT_N];
@@ -308,6 +332,19 @@ pub fn start_visualizer_thread(shared: Arc<Mutex<SpectrumState>>, enabled: Arc<A
                     silent_ticks = silent_ticks.saturating_add(1);
                 }
                 local.active = max_level > 0.015;
+                if local.active {
+                    if !was_active || pid_poll_tick == 0 {
+                        if let Some(mgr) = session_mgr.as_ref() {
+                            local.active_audio_pids = query_active_audio_pids(mgr);
+                        }
+                    }
+                    pid_poll_tick = (pid_poll_tick + 1) % 12;
+                } else {
+                    pid_poll_tick = 0;
+                    if !local.active_audio_pids.is_empty() {
+                        local.active_audio_pids.clear();
+                    }
+                }
 
                 if let Ok(mut g) = shared.lock() {
                     *g = local.clone();
@@ -335,13 +372,25 @@ pub fn start_visualizer_thread(shared: Arc<Mutex<SpectrumState>>, enabled: Arc<A
     });
 }
 
-fn init_wasapi_loopback() -> Option<(IAudioClient, IAudioCaptureClient, u32, u16, bool, u16)> {
+#[allow(clippy::type_complexity)]
+fn init_wasapi_loopback() -> Option<(
+    IAudioClient,
+    IAudioCaptureClient,
+    Option<IAudioSessionManager2>,
+    u32,
+    u16,
+    bool,
+    u16,
+)> {
     unsafe {
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
         let device = enumerator
             .GetDefaultAudioEndpoint(eRender, eMultimedia)
             .ok()?;
+        let session_mgr = device
+            .Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)
+            .ok();
         let client: IAudioClient = device.Activate(CLSCTX_ALL, None).ok()?;
         let mix_ptr = client.GetMixFormat().ok()?;
         if mix_ptr.is_null() {
@@ -370,8 +419,286 @@ fn init_wasapi_loopback() -> Option<(IAudioClient, IAudioCaptureClient, u32, u16
         if client.Start().is_err() {
             return None;
         }
-        Some((client, capture, sample_rate, channels, is_float, bits))
+        Some((
+            client,
+            capture,
+            session_mgr,
+            sample_rate,
+            channels,
+            is_float,
+            bits,
+        ))
     }
+}
+
+fn query_active_audio_pids(mgr: &IAudioSessionManager2) -> Vec<u32> {
+    let our_pid = std::process::id();
+    let mut peaked: Vec<(u32, f32)> = Vec::new();
+    let mut active_only: Vec<u32> = Vec::new();
+    unsafe {
+        let Ok(enumerator) = mgr.GetSessionEnumerator() else {
+            return Vec::new();
+        };
+        let count = enumerator.GetCount().unwrap_or(0);
+        for i in 0..count {
+            let Ok(ctrl) = enumerator.GetSession(i) else {
+                continue;
+            };
+            let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
+                continue;
+            };
+            let state = ctrl2.GetState().ok();
+            if state != Some(AudioSessionStateActive) {
+                continue;
+            }
+            let pid = ctrl2.GetProcessId().unwrap_or(0);
+            if pid == 0 || pid == our_pid {
+                continue;
+            }
+            let peak = ctrl
+                .cast::<IAudioMeterInformation>()
+                .ok()
+                .and_then(|m| m.GetPeakValue().ok())
+                .unwrap_or(0.0);
+            if peak > 0.001 {
+                peaked.push((pid, peak));
+            } else if !active_only.contains(&pid) {
+                active_only.push(pid);
+            }
+        }
+    }
+    peaked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let mut out = Vec::new();
+    for (pid, _) in peaked {
+        if !out.contains(&pid) {
+            out.push(pid);
+        }
+    }
+    if out.is_empty() {
+        out = active_only;
+    }
+    out
+}
+
+struct WindowCandidate {
+    pid: u32,
+    title_lower: String,
+    hmonitor: isize,
+    iconic: bool,
+}
+
+unsafe extern "system" fn enum_audio_windows_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    if !IsWindowVisible(hwnd).as_bool() {
+        return BOOL(1);
+    }
+    let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+    let is_tool = (ex & WS_EX_TOOLWINDOW.0) != 0;
+    let is_app = (ex & WS_EX_APPWINDOW.0) != 0;
+    if is_tool && !is_app {
+        return BOOL(1);
+    }
+    let owner = GetWindow(hwnd, GW_OWNER).unwrap_or_default();
+    if !owner.0.is_null() && !is_app {
+        return BOOL(1);
+    }
+    let mut cloaked: u32 = 0;
+    let _ = DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_CLOAKED,
+        &mut cloaked as *mut u32 as *mut core::ffi::c_void,
+        std::mem::size_of::<u32>() as u32,
+    );
+    if cloaked != 0 {
+        return BOOL(1);
+    }
+
+    let iconic = IsIconic(hwnd).as_bool();
+    let hmonitor = if iconic {
+        let mut wp = WINDOWPLACEMENT {
+            length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        if GetWindowPlacement(hwnd, &mut wp).is_ok() {
+            MonitorFromRect(&wp.rcNormalPosition, MONITOR_DEFAULTTONEAREST).0 as isize
+        } else {
+            return BOOL(1);
+        }
+    } else {
+        let mut rc = RECT::default();
+        if GetWindowRect(hwnd, &mut rc).is_err() {
+            return BOOL(1);
+        }
+        if (rc.right - rc.left) < 40 || (rc.bottom - rc.top) < 40 {
+            return BOOL(1);
+        }
+        MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST).0 as isize
+    };
+
+    let mut pid: u32 = 0;
+    let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid == 0 {
+        return BOOL(1);
+    }
+
+    let mut buf = [0u16; 256];
+    let len = GetWindowTextW(hwnd, &mut buf);
+    let title_lower = if len > 0 {
+        String::from_utf16_lossy(&buf[..len as usize]).to_lowercase()
+    } else {
+        String::new()
+    };
+
+    let list = &mut *(lparam.0 as *mut Vec<WindowCandidate>);
+    list.push(WindowCandidate {
+        pid,
+        title_lower,
+        hmonitor,
+        iconic,
+    });
+    BOOL(1)
+}
+
+fn snapshot_process_parents() -> HashMap<u32, (u32, String)> {
+    let mut map = HashMap::new();
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return map;
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snap, &mut entry).is_ok() {
+            loop {
+                let len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let exe = String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase();
+                map.insert(entry.th32ProcessID, (entry.th32ParentProcessID, exe));
+                if Process32NextW(snap, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+    }
+    map
+}
+
+fn is_shell_boundary(exe: &str) -> bool {
+    matches!(
+        exe,
+        "explorer.exe"
+            | "svchost.exe"
+            | "services.exe"
+            | "wininit.exe"
+            | "cmd.exe"
+            | "powershell.exe"
+            | "pwsh.exe"
+            | "system"
+    )
+}
+
+pub fn resolve_audio_monitors(audio_pids: &[u32], media_title: &str) -> Vec<isize> {
+    if audio_pids.is_empty() {
+        return Vec::new();
+    }
+    let our_pid = std::process::id();
+    let mut windows: Vec<WindowCandidate> = Vec::new();
+    unsafe {
+        let ptr = &mut windows as *mut Vec<WindowCandidate>;
+        let _ = EnumWindows(Some(enum_audio_windows_cb), LPARAM(ptr as isize));
+    }
+    windows.retain(|w| w.pid != our_pid);
+
+    let title_needle = media_title.trim().to_lowercase();
+    let mut proc_map: Option<HashMap<u32, (u32, String)>> = None;
+    let mut out: Vec<isize> = Vec::new();
+
+    for &apid in audio_pids {
+        let mut matched: Vec<&WindowCandidate> = windows
+            .iter()
+            .filter(|w| w.pid == apid && !w.iconic)
+            .collect();
+
+        if matched.is_empty() {
+            let pmap = proc_map.get_or_insert_with(snapshot_process_parents);
+            let mut cur = apid;
+            for _ in 0..4 {
+                let Some(&(parent, _)) = pmap.get(&cur) else {
+                    break;
+                };
+                if parent == 0 || parent == cur {
+                    break;
+                }
+                if let Some((_, pexe)) = pmap.get(&parent) {
+                    if is_shell_boundary(pexe) {
+                        break;
+                    }
+                }
+                matched = windows
+                    .iter()
+                    .filter(|w| w.pid == parent && !w.iconic)
+                    .collect();
+                if !matched.is_empty() {
+                    break;
+                }
+                cur = parent;
+            }
+
+            if matched.is_empty() {
+                if let Some((_, exe)) = pmap.get(&apid) {
+                    if !exe.is_empty() && !is_shell_boundary(exe) {
+                        matched = windows
+                            .iter()
+                            .filter(|w| {
+                                !w.iconic
+                                    && pmap.get(&w.pid).map(|(_, e)| e == exe).unwrap_or(false)
+                            })
+                            .collect();
+                    }
+                }
+            }
+
+            if matched.is_empty() {
+                matched = windows
+                    .iter()
+                    .filter(|w| w.pid == apid && w.iconic)
+                    .collect();
+            }
+            if matched.is_empty() {
+                if let Some((_, exe)) = pmap.get(&apid) {
+                    if !exe.is_empty() && !is_shell_boundary(exe) {
+                        matched = windows
+                            .iter()
+                            .filter(|w| {
+                                w.iconic && pmap.get(&w.pid).map(|(_, e)| e == exe).unwrap_or(false)
+                            })
+                            .collect();
+                    }
+                }
+            }
+        }
+
+        if let Some(pick) = (!title_needle.is_empty())
+            .then(|| {
+                matched
+                    .iter()
+                    .copied()
+                    .find(|w| !w.title_lower.is_empty() && w.title_lower.contains(&title_needle))
+            })
+            .flatten()
+            .or_else(|| matched.first().copied())
+        {
+            if !out.contains(&pick.hmonitor) {
+                out.push(pick.hmonitor);
+            }
+        }
+    }
+
+    out
 }
 
 pub struct CachedLayeredDib {
@@ -524,6 +851,13 @@ impl Drop for CachedLayeredDib {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct VizStyle {
+    pub accent: ColorRgba,
+    pub text: ColorRgba,
+    pub corner_radius: f32,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn present_psp_bars_layered(
     dib: &mut CachedLayeredDib,
@@ -533,7 +867,7 @@ pub fn present_psp_bars_layered(
     w_px: i32,
     h_px: i32,
     scale: f32,
-    config: &Config,
+    style: VizStyle,
     spec: &SpectrumState,
 ) {
     if !dib.ensure(w_px, h_px) {
@@ -542,8 +876,8 @@ pub fn present_psp_bars_layered(
     let w = w_px as usize;
     let h = h_px as usize;
 
-    let accent = ColorRgba::from_hex(&config.appearance.accent_color);
-    let text = ColorRgba::from_hex(&config.appearance.text_color);
+    let accent = style.accent;
+    let text = style.text;
     let tint_r = accent.r * 0.78 + text.r * 0.22;
     let tint_g = accent.g * 0.78 + text.g * 0.22;
     let tint_b = accent.b * 0.78 + text.b * 0.22;
@@ -551,9 +885,7 @@ pub fn present_psp_bars_layered(
     let pixels = dib.pixels_mut();
     pixels.fill(0);
 
-    let inset_x = (config.layout.corner_radius * 0.75 * scale)
-        .round()
-        .max(5.0);
+    let inset_x = (style.corner_radius * 0.75 * scale).round().max(5.0);
     let usable_w = (w as f32 - inset_x * 2.0).max(16.0);
     let bar_w = (2.0 * scale).clamp(2.0, 3.0);
     let target_gap = (3.5 * scale).max(3.0);

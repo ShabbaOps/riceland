@@ -22,7 +22,7 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
 
-use crate::dock_window::{post_to_controller, WM_APP_WIDGETS_UPDATED};
+use crate::events::{post_to_controller, WM_APP_WIDGETS_UPDATED};
 use crate::windows_tracker::launch_app;
 
 const PKEY_DEVICE_FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY {

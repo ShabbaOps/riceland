@@ -7,15 +7,23 @@ use std::process::Command;
 
 use riceland_core::{Config, PresetInfo, WindowsTaskbarSettings};
 use serde::Serialize;
+use tauri::Manager;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_TRANSIENTWINDOW,
+    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_ROUND,
+};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
 };
+use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, PostMessageW, MONITORINFOF_PRIMARY, SW_SHOWNORMAL, WM_APP,
+    FindWindowW, PostMessageW, SetForegroundWindow, ShowWindow, MONITORINFOF_PRIMARY, SW_RESTORE,
+    SW_SHOWNORMAL, WM_APP,
 };
 
 const WM_APP_CONFIG_CHANGED: u32 = WM_APP + 20;
@@ -308,6 +316,63 @@ fn reset_defaults() -> Result<Config, String> {
     Ok(cfg)
 }
 
+#[tauri::command]
+fn win_minimize(window: tauri::WebviewWindow) {
+    let _ = window.minimize();
+}
+
+#[tauri::command]
+fn win_toggle_maximize(window: tauri::WebviewWindow) {
+    if window.is_maximized().unwrap_or(false) {
+        let _ = window.unmaximize();
+    } else {
+        let _ = window.maximize();
+    }
+}
+
+#[tauri::command]
+fn win_close(window: tauri::WebviewWindow) {
+    let _ = window.close();
+}
+
+#[tauri::command]
+fn win_start_drag(window: tauri::WebviewWindow) {
+    let _ = window.start_dragging();
+}
+
+fn apply_glass_window(hwnd: HWND) {
+    unsafe {
+        let margins = MARGINS {
+            cxLeftWidth: -1,
+            cxRightWidth: -1,
+            cyTopHeight: -1,
+            cyBottomHeight: -1,
+        };
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+        let dark: i32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark as *const _ as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+        let corner = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &corner as *const _ as *const _,
+            std::mem::size_of_val(&corner) as u32,
+        );
+        let backdrop = DWMSBT_TRANSIENTWINDOW;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &backdrop as *const _ as *const _,
+            std::mem::size_of_val(&backdrop) as u32,
+        );
+    }
+}
+
 fn spawn_dock_exe(restarting: bool) {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -329,8 +394,32 @@ fn spawn_dock_exe(restarting: bool) {
     }
 }
 
+fn focus_existing_studio() -> bool {
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(None, w!("Riceland Studio")) {
+            if !hwnd.0.is_null() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+                let _ = SetForegroundWindow(hwnd);
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn main() {
+    if focus_existing_studio() {
+        return;
+    }
     tauri::Builder::default()
+        .setup(|app| {
+            if let Some(win) = app.get_webview_window("main") {
+                if let Ok(raw) = win.hwnd() {
+                    apply_glass_window(HWND(raw.0 as *mut _));
+                }
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
             save_config,
@@ -340,7 +429,11 @@ fn main() {
             open_config_folder,
             restart_dock,
             check_for_updates,
-            install_update
+            install_update,
+            win_minimize,
+            win_toggle_maximize,
+            win_close,
+            win_start_drag
         ])
         .run(tauri::generate_context!())
         .expect("error while running Riceland Settings");

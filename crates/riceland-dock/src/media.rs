@@ -18,7 +18,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VIRTUAL_KEY, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
 };
 
-use crate::dock_window::{post_to_controller, WM_APP_WIDGETS_UPDATED};
+use crate::events::{post_to_controller, WM_APP_WIDGETS_UPDATED};
 use crate::icons::IconBitmap;
 
 #[derive(Clone, Default)]

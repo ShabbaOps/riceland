@@ -3,12 +3,13 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use riceland_core::{
-    Config, EffectiveSettings, PinnedApp, UsageBudgetsConfig, WindowsTaskbarSettings,
+    ColorRgba, Config, EffectiveSettings, PinnedApp, UsageBudgetsConfig, VisualizerDisplayMode,
+    WindowsTaskbarSettings,
 };
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -36,11 +37,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_SYSTEM_MINIMIZESTART, GWL_EXSTYLE, HHOOK, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST,
     IDC_ARROW, KBDLLHOOKSTRUCT, LLKHF_INJECTED, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
     SW_RESTORE, SW_SHOWNORMAL, WA_INACTIVE, WH_KEYBOARD_LL, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP,
-    WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WINEVENT_SKIPOWNPROCESS, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
+    WM_PAINT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP,
 };
 
@@ -50,6 +51,11 @@ use crate::control_center::{
     adjust_volume_delta, list_audio_output_devices, read_audio_state, refresh_system_status_async,
     set_default_audio_output, set_master_volume, tile_is_async_toggle, toggle_mute,
     trigger_tile_by_id, AudioOutputDevice, AudioState, SystemControlStatus,
+};
+use crate::events::{
+    clear_controller_hwnd, post_to_controller, set_controller_hwnd, WM_APP_CONFIG_CHANGED,
+    WM_APP_TOGGLE_START_MENU, WM_APP_TRIM_RAM, WM_APP_VIZ_WAKE, WM_APP_WIDGETS_UPDATED,
+    WM_APP_WIN_EVENT, WM_APP_WIN_SETTINGS_CHANGED,
 };
 use crate::icons::IconCache;
 use crate::media::{
@@ -85,7 +91,8 @@ use crate::unified_ui::{compute_unified_layout, UnifiedCenterSurface, UnifiedLay
 use crate::updater::start_auto_updater;
 use crate::usage::{start_usage_poller, ToolUsage};
 use crate::visualizer::{
-    present_psp_bars_layered, start_visualizer_thread, CachedLayeredDib, SpectrumState,
+    present_psp_bars_layered, resolve_audio_monitors, start_visualizer_thread, CachedLayeredDib,
+    SpectrumState, VizStyle,
 };
 use crate::volume_hud::VolumeHudSurface;
 use crate::window_preview::{PreviewHit, WindowPreviewSurface};
@@ -94,14 +101,6 @@ use crate::windows_tracker::{
     enumerate_user_windows, has_fullscreen_window_on_monitor, launch_app, make_pinned_from_item,
     DockItem, TrackedWindow,
 };
-
-pub const WM_APP_CONFIG_CHANGED: u32 = WM_APP + 20;
-pub const WM_APP_WIN_SETTINGS_CHANGED: u32 = WM_APP + 21;
-pub const WM_APP_WIN_EVENT: u32 = WM_APP + 22;
-pub const WM_APP_WIDGETS_UPDATED: u32 = WM_APP + 23;
-pub const WM_APP_TOGGLE_START_MENU: u32 = WM_APP + 24;
-pub const WM_APP_VIZ_WAKE: u32 = WM_APP + 25;
-pub const WM_APP_TRIM_RAM: u32 = WM_APP + 26;
 
 const HOTKEY_TOGGLE_DOCK: i32 = 1;
 const HOTKEY_START_MENU: i32 = 2;
@@ -126,6 +125,27 @@ const CTX_RESTART: u32 = 2008;
 const CTX_QUIT: u32 = 2009;
 const CTX_TOGGLE_MEDIA: u32 = 2010;
 const CTX_TOGGLE_VIZ: u32 = 2011;
+const CTX_OPEN_TERMINAL: u32 = 2012;
+const CTX_OPEN_EXPLORER: u32 = 2013;
+const CTX_OPEN_WIN_SETTINGS: u32 = 2014;
+const CTX_OPEN_MEDIA_CARD: u32 = 2015;
+const CTX_MEDIA_PLAY_PAUSE: u32 = 2016;
+const CTX_MEDIA_NEXT: u32 = 2017;
+const CTX_OPEN_CONTROL_CENTER: u32 = 2018;
+const CTX_OPEN_SOUND_SETTINGS: u32 = 2019;
+const CTX_OPEN_DATE_SETTINGS: u32 = 2020;
+const CTX_OPEN_NOTIF_SETTINGS: u32 = 2021;
+const CTX_OPEN_USAGE: u32 = 2022;
+const CTX_HIDE_USAGE: u32 = 2023;
+const CTX_OPEN_TRAY: u32 = 2024;
+const CTX_HIDE_TRAY: u32 = 2025;
+const CTX_OPEN_APPS_FEATURES: u32 = 2026;
+const CTX_OPEN_DISPLAY_SETTINGS: u32 = 2027;
+const CTX_OPEN_SYSTEM_INFO: u32 = 2028;
+const CTX_OPEN_DEVICE_MGR: u32 = 2029;
+const CTX_OPEN_DISK_MGR: u32 = 2030;
+const CTX_OPEN_NETWORK_SETTINGS: u32 = 2031;
+const CTX_OPEN_RUN: u32 = 2032;
 
 const TRAY_CTX_OPEN: u32 = 3001;
 const TRAY_CTX_KILL: u32 = 3002;
@@ -141,9 +161,17 @@ static WIN_KEY_USED_COMBO: AtomicBool = AtomicBool::new(false);
 static HIDE_NATIVE_TASKBAR_ACTIVE: AtomicBool = AtomicBool::new(true);
 
 enum ContextMenuTarget {
-    Dock { hit_item: Option<DockItem> },
-    StartApp { app: StartAppEntry, is_pinned: bool },
-    TrayApp { item: TrayAppItem },
+    Dock {
+        dock_key: isize,
+        hit_item: Option<DockItem>,
+    },
+    StartApp {
+        app: StartAppEntry,
+        is_pinned: bool,
+    },
+    TrayApp {
+        item: TrayAppItem,
+    },
 }
 
 struct ContextMenuPopup {
@@ -278,6 +306,16 @@ struct VisualizerOverlay {
     dib: CachedLayeredDib,
 }
 
+struct DockIconDrag {
+    item_key: String,
+    pinned_id: Option<String>,
+    is_pinned: bool,
+    start_x_dip: f32,
+    cur_x_dip: f32,
+    active: bool,
+    config_dirty: bool,
+}
+
 pub(crate) struct DockInstance {
     hwnd: HWND,
     monitor: MonitorInfo,
@@ -305,6 +343,7 @@ pub(crate) struct DockInstance {
     has_fullscreen_app: bool,
     is_fullscreen_hidden: bool,
     collapse_deadline: Option<Instant>,
+    icon_drag: Option<DockIconDrag>,
 }
 
 pub struct AppState {
@@ -322,10 +361,14 @@ pub struct AppState {
     unified_center: Option<UnifiedCenterPopup>,
     media_card: Option<MediaCardPopup>,
     window_preview: Option<WindowPreviewPopup>,
-    visualizer: Option<VisualizerOverlay>,
+    visualizers: HashMap<isize, VisualizerOverlay>,
+    viz_audio_monitors_cache: Vec<isize>,
+    viz_audio_cache_at: Option<Instant>,
+    viz_audio_cached_pids: Vec<u32>,
     volume_hud: Option<VolumeHudPopup>,
     context_menu: Option<ContextMenuPopup>,
     start_apps: Arc<Mutex<Vec<StartAppEntry>>>,
+    start_apps_indexed_at: Instant,
     system_status: Arc<Mutex<SystemControlStatus>>,
     viz_state: Arc<Mutex<SpectrumState>>,
     viz_enabled: Arc<AtomicBool>,
@@ -345,24 +388,8 @@ pub struct AppState {
     pub notif_state: Arc<Mutex<NotificationState>>,
 }
 
-static CONTROLLER_HWND_GLOBAL: AtomicIsize = AtomicIsize::new(0);
-
 thread_local! {
     static APP_STATE: RefCell<Option<AppState>> = const { RefCell::new(None) };
-}
-
-pub fn post_to_controller(msg: u32) {
-    let raw = CONTROLLER_HWND_GLOBAL.load(Ordering::Relaxed);
-    if raw != 0 {
-        unsafe {
-            let _ = PostMessageW(
-                HWND(raw as *mut core::ffi::c_void),
-                msg,
-                WPARAM(0),
-                LPARAM(0),
-            );
-        }
-    }
 }
 
 pub fn init_and_create_controller() -> Result<HWND, String> {
@@ -455,7 +482,7 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
         )
         .map_err(|e| format!("CreateWindowExW controller failed: {e}"))?;
 
-        CONTROLLER_HWND_GLOBAL.store(controller_hwnd.0 as isize, Ordering::SeqCst);
+        set_controller_hwnd(controller_hwnd);
 
         let usage_popover = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -640,27 +667,6 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             last_h_px: 0,
         });
 
-        let visualizer = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            w!("RicelandVisualizerClass"),
-            w!("Riceland Audio Waves"),
-            WS_POPUP,
-            0,
-            0,
-            200,
-            32,
-            None,
-            None,
-            hinstance,
-            None,
-        )
-        .ok()
-        .map(|hwnd| VisualizerOverlay {
-            hwnd,
-            visible: false,
-            dib: CachedLayeredDib::default(),
-        });
-
         let volume_hud = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             w!("RicelandVolumeHudClass"),
@@ -768,10 +774,14 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             unified_center,
             media_card,
             window_preview,
-            visualizer,
+            visualizers: HashMap::new(),
+            viz_audio_monitors_cache: Vec::new(),
+            viz_audio_cache_at: None,
+            viz_audio_cached_pids: Vec::new(),
             volume_hud,
             context_menu,
             start_apps,
+            start_apps_indexed_at: Instant::now(),
             system_status,
             viz_state: viz_state.clone(),
             viz_enabled: viz_enabled.clone(),
@@ -1258,15 +1268,7 @@ impl AppState {
             if size_changed || !wp.visible {
                 wp.last_w_px = w_px;
                 wp.last_h_px = h_px;
-                apply_window_backdrop(
-                    wp.hwnd,
-                    &self.config.appearance,
-                    w_px,
-                    h_px,
-                    true,
-                    (10.0 * scale).round() as i32,
-                    false,
-                );
+                apply_window_backdrop(wp.hwnd, w_px, h_px, (10.0 * scale).round() as i32);
                 if let Some(surf) = wp.surface.as_mut() {
                     surf.resize(w_px.max(1) as u32, h_px.max(1) as u32, mon.dpi);
                 } else {
@@ -1382,15 +1384,7 @@ impl AppState {
             if size_changed || !mc.visible {
                 mc.last_w_px = w_px;
                 mc.last_h_px = h_px;
-                apply_window_backdrop(
-                    mc.hwnd,
-                    &self.config.appearance,
-                    w_px,
-                    h_px,
-                    true,
-                    (10.0 * scale).round() as i32,
-                    false,
-                );
+                apply_window_backdrop(mc.hwnd, w_px, h_px, (10.0 * scale).round() as i32);
                 if let Some(surf) = mc.surface.as_mut() {
                     surf.resize(w_px.max(1) as u32, h_px.max(1) as u32, mon.dpi);
                 } else {
@@ -1686,14 +1680,30 @@ impl AppState {
         let h_px = (StartMenuSurface::H_DIP * scale).round() as i32;
         let x_px = mon.rect.left + (mon.width() - w_px) / 2;
         let gap_px = (10.0 * scale).round() as i32;
-        let margin_px = if self.config.layout.floating {
-            (self.config.layout.margin_bottom as f32 * scale).round() as i32
-        } else {
-            0
-        };
+        let margin_px = (self.config.layout.margin_bottom as f32 * scale).round() as i32;
         let dock_h_px = (self.config.layout.height.max(36) as f32 * scale).round() as i32;
         let anchor_y = mon.rect.bottom - margin_px - dock_h_px;
         let y_px = (anchor_y - h_px - gap_px).max(mon.rect.top + 8);
+
+        if self.start_apps_indexed_at.elapsed() > Duration::from_secs(30) {
+            self.start_apps_indexed_at = Instant::now();
+            let start_apps_bg = self.start_apps.clone();
+            std::thread::spawn(move || {
+                unsafe {
+                    let _ = windows::Win32::System::Com::CoInitializeEx(
+                        None,
+                        windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+                    );
+                }
+                let indexed = index_start_menu_apps();
+                if let Ok(mut g) = start_apps_bg.lock() {
+                    *g = indexed;
+                }
+                unsafe {
+                    windows::Win32::System::Com::CoUninitialize();
+                }
+            });
+        }
 
         if let Some(sm) = self.start_menu.as_mut() {
             let size_changed = w_px != sm.last_w_px || h_px != sm.last_h_px;
@@ -1719,15 +1729,7 @@ impl AppState {
             if size_changed || !sm.visible {
                 sm.last_w_px = w_px;
                 sm.last_h_px = h_px;
-                apply_window_backdrop(
-                    sm.hwnd,
-                    &self.config.appearance,
-                    w_px,
-                    h_px,
-                    true,
-                    (10.0 * scale).round() as i32,
-                    false,
-                );
+                apply_window_backdrop(sm.hwnd, w_px, h_px, (10.0 * scale).round() as i32);
                 if let Some(surf) = sm.surface.as_mut() {
                     surf.resize(w_px.max(1) as u32, h_px.max(1) as u32, mon.dpi);
                 } else {
@@ -1753,6 +1755,26 @@ impl AppState {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default();
+        if self.start_apps_indexed_at.elapsed() > Duration::from_secs(30) {
+            self.start_apps_indexed_at = Instant::now();
+            let start_apps_bg = self.start_apps.clone();
+            std::thread::spawn(move || {
+                unsafe {
+                    let _ = windows::Win32::System::Com::CoInitializeEx(
+                        None,
+                        windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+                    );
+                }
+                let indexed = index_start_menu_apps();
+                if let Ok(mut g) = start_apps_bg.lock() {
+                    *g = indexed;
+                }
+                unsafe {
+                    windows::Win32::System::Com::CoUninitialize();
+                }
+            });
+        }
+
         if let Some(sm) = self.start_menu.as_mut() {
             if !sm.visible {
                 return;
@@ -1836,15 +1858,7 @@ impl AppState {
             if size_changed || !uc.visible {
                 uc.last_w_px = w_px;
                 uc.last_h_px = h_px;
-                apply_window_backdrop(
-                    uc.hwnd,
-                    &self.config.appearance,
-                    w_px,
-                    h_px,
-                    true,
-                    (11.0 * scale).round() as i32,
-                    false,
-                );
+                apply_window_backdrop(uc.hwnd, w_px, h_px, (11.0 * scale).round() as i32);
                 if let Some(surf) = uc.surface.as_mut() {
                     surf.resize(w_px.max(1) as u32, h_px.max(1) as u32, mon.dpi);
                 } else {
@@ -2002,15 +2016,7 @@ impl AppState {
             if size_changed || !pop.visible {
                 pop.last_w_px = w_px;
                 pop.last_h_px = h_px;
-                apply_window_backdrop(
-                    pop.hwnd,
-                    &self.config.appearance,
-                    w_px,
-                    h_px,
-                    true,
-                    (9.0 * scale).round() as i32,
-                    false,
-                );
+                apply_window_backdrop(pop.hwnd, w_px, h_px, (9.0 * scale).round() as i32);
                 if let Some(surf) = pop.surface.as_mut() {
                     surf.resize(w_px.max(1) as u32, h_px.max(1) as u32, mon.dpi);
                 } else {
@@ -2116,15 +2122,7 @@ impl AppState {
             if size_changed || !pop.visible {
                 pop.last_w_px = w_px;
                 pop.last_h_px = h_px;
-                apply_window_backdrop(
-                    pop.hwnd,
-                    &self.config.appearance,
-                    w_px,
-                    h_px,
-                    true,
-                    (9.0 * scale).round() as i32,
-                    false,
-                );
+                apply_window_backdrop(pop.hwnd, w_px, h_px, (9.0 * scale).round() as i32);
                 if let Some(surf) = pop.surface.as_mut() {
                     surf.resize(w_px.max(1) as u32, h_px.max(1) as u32, mon.dpi);
                 } else {
@@ -2162,7 +2160,7 @@ impl AppState {
     }
 
     fn hide_visualizer(&mut self) {
-        if let Some(v) = self.visualizer.as_mut() {
+        for v in self.visualizers.values_mut() {
             if v.visible {
                 v.visible = false;
                 unsafe {
@@ -2171,6 +2169,102 @@ impl AppState {
             }
             v.dib.release();
         }
+    }
+
+    fn dock_has_popup(&self, mon_key: isize) -> bool {
+        if self.menu_open {
+            return true;
+        }
+        let usage_on = self
+            .usage_popover
+            .as_ref()
+            .is_some_and(|p| p.visible && p.owner_dock_key == Some(mon_key));
+        let tray_on = self
+            .tray_popover
+            .as_ref()
+            .is_some_and(|p| p.visible && p.owner_dock_key == Some(mon_key));
+        let start_on = self
+            .start_menu
+            .as_ref()
+            .is_some_and(|p| p.visible && p.owner_dock_key == Some(mon_key));
+        let unified_on = self
+            .unified_center
+            .as_ref()
+            .is_some_and(|p| p.visible && p.owner_dock_key == Some(mon_key));
+        let media_on = self
+            .media_card
+            .as_ref()
+            .is_some_and(|p| p.visible && p.owner_dock_key == Some(mon_key));
+        let preview_on = self
+            .window_preview
+            .as_ref()
+            .is_some_and(|p| p.visible && p.owner_dock_key == Some(mon_key));
+        let vol_on = self
+            .volume_hud
+            .as_ref()
+            .is_some_and(|v| v.visible && v.owner_dock_key == Some(mon_key));
+        usage_on || tray_on || start_on || unified_on || media_on || preview_on || vol_on
+    }
+
+    fn ensure_visualizer_for_monitor(&mut self, mon_key: isize) -> Option<&mut VisualizerOverlay> {
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.visualizers.entry(mon_key) {
+            unsafe {
+                let hinstance = GetModuleHandleW(None).unwrap_or_default();
+                if let Ok(hwnd) = CreateWindowExW(
+                    WS_EX_LAYERED
+                        | WS_EX_TRANSPARENT
+                        | WS_EX_TOPMOST
+                        | WS_EX_TOOLWINDOW
+                        | WS_EX_NOACTIVATE,
+                    w!("RicelandVisualizerClass"),
+                    w!("Riceland Audio Waves"),
+                    WS_POPUP,
+                    0,
+                    0,
+                    200,
+                    32,
+                    None,
+                    None,
+                    hinstance,
+                    None,
+                ) {
+                    entry.insert(VisualizerOverlay {
+                        hwnd,
+                        visible: false,
+                        dib: CachedLayeredDib::default(),
+                    });
+                }
+            }
+        }
+        self.visualizers.get_mut(&mon_key)
+    }
+
+    fn resolve_cached_audio_monitors(&mut self, pids: &[u32]) -> Vec<isize> {
+        let now = Instant::now();
+        let fresh = self
+            .viz_audio_cache_at
+            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(260))
+            && self.viz_audio_cached_pids == pids;
+        if fresh {
+            return self.viz_audio_monitors_cache.clone();
+        }
+        let media_title = self
+            .media_state
+            .lock()
+            .ok()
+            .and_then(|m| {
+                if m.is_playing && !m.title.is_empty() {
+                    Some(m.title.clone())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_default();
+        let resolved = resolve_audio_monitors(pids, &media_title);
+        self.viz_audio_monitors_cache = resolved.clone();
+        self.viz_audio_cached_pids = pids.to_vec();
+        self.viz_audio_cache_at = Some(now);
+        resolved
     }
 
     fn start_viz_timer_if_needed(&mut self) {
@@ -2218,96 +2312,175 @@ impl AppState {
     }
 
     fn tick_visualizer(&mut self) {
-        let preview_open = self
-            .window_preview
-            .as_ref()
-            .map(|p| p.visible)
-            .unwrap_or(false);
-        let volume_open = self.volume_hud.as_ref().map(|v| v.visible).unwrap_or(false);
-        if !self.config.enabled
-            || !self.config.layout.show_visualizer
-            || self.any_popover_visible()
-            || preview_open
-            || volume_open
-            || self.menu_open
-        {
+        if !self.config.enabled || !self.config.layout.show_visualizer {
             self.hide_visualizer();
-            self.hide_window_preview();
-            if !self.config.enabled || !self.config.layout.show_visualizer {
-                self.stop_viz_timer();
-            }
+            self.stop_viz_timer();
             return;
         }
         let spec = self.viz_state.lock().map(|g| g.clone()).unwrap_or_default();
         if !spec.active {
             self.hide_visualizer();
-            self.hide_window_preview();
             self.stop_viz_timer();
             return;
         }
 
-        let hide_viz_fs = self.config.layout.hide_visualizer_in_fullscreen;
-        let viz_ok = |d: &DockInstance| {
-            !d.is_fullscreen_hidden && !(hide_viz_fs && d.has_fullscreen_app) && d.last_w_px > 20
+        let desired_keys: Vec<isize> = match self.config.multi_monitor.visualizer_display_mode {
+            VisualizerDisplayMode::AllDisplays => self.docks.keys().copied().collect(),
+            VisualizerDisplayMode::PrimaryOnly => self
+                .docks
+                .iter()
+                .find(|(_, d)| d.monitor.is_primary)
+                .map(|(&k, _)| vec![k])
+                .unwrap_or_default(),
+            VisualizerDisplayMode::AudioDisplay => {
+                let resolved = self.resolve_cached_audio_monitors(&spec.active_audio_pids);
+                if resolved.is_empty() {
+                    self.docks
+                        .iter()
+                        .find(|(_, d)| d.monitor.is_primary)
+                        .map(|(&k, _)| vec![k])
+                        .unwrap_or_default()
+                } else {
+                    resolved
+                        .into_iter()
+                        .filter(|k| self.docks.contains_key(k))
+                        .collect()
+                }
+            }
         };
-        let target = self
-            .docks
-            .values()
-            .find(|d| d.is_expanded && viz_ok(d))
-            .or_else(|| {
-                self.docks
-                    .values()
-                    .find(|d| d.monitor.is_primary && viz_ok(d))
-            })
-            .or_else(|| self.docks.values().find(|d| viz_ok(d)))
-            .map(|d| {
-                (
+
+        let hide_viz_fs = self.config.layout.hide_visualizer_in_fullscreen;
+        let disabled_viz = &self.config.multi_monitor.visualizer_disabled_monitors;
+        let targets: Vec<(isize, i32, i32, i32, f32, f32)> = desired_keys
+            .into_iter()
+            .filter_map(|k| {
+                let d = self.docks.get(&k)?;
+                if disabled_viz
+                    .iter()
+                    .any(|name| name == &d.monitor.device_name)
+                {
+                    return None;
+                }
+                if d.is_fullscreen_hidden
+                    || (hide_viz_fs && d.has_fullscreen_app)
+                    || d.last_w_px <= 20
+                    || self.dock_has_popup(k)
+                {
+                    return None;
+                }
+                Some((
+                    k,
                     d.last_x_px,
                     d.last_y_px,
                     d.last_w_px,
                     d.monitor.scale,
                     d.expand_progress,
-                )
-            });
+                ))
+            })
+            .collect();
 
-        let Some((dx, dy, dw, scale, exp)) = target else {
-            self.hide_visualizer();
-            self.hide_window_preview();
+        let stale_keys: Vec<isize> = self
+            .visualizers
+            .keys()
+            .copied()
+            .filter(|k| !self.docks.contains_key(k))
+            .collect();
+        for k in stale_keys {
+            if let Some(v) = self.visualizers.remove(&k) {
+                unsafe {
+                    let _ = DestroyWindow(v.hwnd);
+                }
+            }
+        }
+
+        for (&k, v) in self.visualizers.iter_mut() {
+            if !targets.iter().any(|(tk, _, _, _, _, _)| *tk == k) {
+                if v.visible {
+                    v.visible = false;
+                    unsafe {
+                        let _ = ShowWindow(v.hwnd, SW_HIDE);
+                    }
+                }
+                v.dib.release();
+            }
+        }
+
+        if targets.is_empty() {
             return;
+        }
+
+        let viz_style = VizStyle {
+            accent: ColorRgba::from_hex(&self.config.appearance.accent_color),
+            text: ColorRgba::from_hex(&self.config.appearance.text_color),
+            corner_radius: self.config.layout.corner_radius,
         };
 
-        let h_dip = 14.0 + 12.0 * exp.clamp(0.0, 1.0);
-        let h_px = (h_dip * scale).round() as i32;
-        let gap_px = (1.0 * scale).round() as i32;
-        let y_px = (dy - h_px - gap_px).max(0);
+        for (mon_key, dx, dy, dw, scale, exp) in targets {
+            let h_dip = 14.0 + 12.0 * exp.clamp(0.0, 1.0);
+            let h_px = (h_dip * scale).round() as i32;
+            let gap_px = (1.0 * scale).round() as i32;
+            let y_px = (dy - h_px - gap_px).max(0);
 
-        if let Some(v) = self.visualizer.as_mut() {
-            if !v.visible {
-                unsafe {
-                    let _ = SetWindowPos(
-                        v.hwnd,
-                        HWND_TOPMOST,
-                        dx,
-                        y_px,
-                        dw,
-                        h_px,
-                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                    );
+            if let Some(v) = self.ensure_visualizer_for_monitor(mon_key) {
+                if !v.visible {
+                    unsafe {
+                        let _ = SetWindowPos(
+                            v.hwnd,
+                            HWND_TOPMOST,
+                            dx,
+                            y_px,
+                            dw,
+                            h_px,
+                            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        );
+                    }
+                    v.visible = true;
                 }
-                v.visible = true;
+                present_psp_bars_layered(
+                    &mut v.dib, v.hwnd, dx, y_px, dw, h_px, scale, viz_style, &spec,
+                );
             }
-            present_psp_bars_layered(
-                &mut v.dib,
-                v.hwnd,
-                dx,
-                y_px,
-                dw,
-                h_px,
-                scale,
-                &self.config,
-                &spec,
-            );
         }
+    }
+
+    fn apply_config_update(&mut self, prev: &Config) {
+        self.effective = EffectiveSettings::resolve(&self.config, &self.win_settings);
+        if let Ok(mut b) = self.usage_budgets.lock() {
+            *b = self.config.usage_budgets.clone();
+        }
+        self.sync_visualizer_timer();
+
+        if !self.config.enabled {
+            self.destroy_all_docks();
+            restore_native_taskbars();
+            return;
+        }
+
+        let taskbar_changed = prev.enabled != self.config.enabled
+            || prev.hide_native_taskbar != self.config.hide_native_taskbar
+            || prev.layout.fullscreen_work_area != self.config.layout.fullscreen_work_area;
+        if taskbar_changed {
+            if self.config.hide_native_taskbar {
+                if self.config.layout.fullscreen_work_area {
+                    expand_work_areas_to_fullscreen();
+                } else {
+                    restore_work_areas();
+                }
+                hide_native_taskbars();
+            } else {
+                restore_native_taskbars();
+            }
+        }
+
+        let monitors_changed = prev.enabled != self.config.enabled
+            || prev.multi_monitor.disabled_monitors != self.config.multi_monitor.disabled_monitors
+            || prev.layout.hover_expand != self.config.layout.hover_expand
+            || self.docks.is_empty();
+        if monitors_changed {
+            self.hide_all_popovers();
+            self.rebuild_dock_windows();
+        }
+        self.refresh_windows_and_redraw(true);
     }
 
     fn sync_taskbar_and_docks(&mut self, rebuild_monitors: bool) {
@@ -2365,9 +2538,6 @@ impl AppState {
         let usage = self.current_usage();
 
         for mon in monitors {
-            if !self.effective.show_on_all_displays && !mon.is_primary {
-                continue;
-            }
             if self
                 .config
                 .multi_monitor
@@ -2445,6 +2615,7 @@ impl AppState {
                     has_fullscreen_app: false,
                     is_fullscreen_hidden: false,
                     collapse_deadline: None,
+                    icon_drag: None,
                 },
             );
         }
@@ -2557,11 +2728,7 @@ impl AppState {
         let ch = self.config.layout.collapsed_height.clamp(4, 12) as f32;
         let fw = dock.layout.width_dip;
         let fh = dock.layout.height_dip;
-        let f_margin = if self.config.layout.floating {
-            self.config.layout.margin_bottom as f32
-        } else {
-            0.0
-        };
+        let f_margin = self.config.layout.margin_bottom as f32;
 
         let canvas_w_dip = fw.max(cw) + 2.0;
         let canvas_h_dip = fh + f_margin + 4.0;
@@ -2631,6 +2798,11 @@ impl AppState {
             .ok();
         }
         if let Some(surface) = dock.surface.as_mut() {
+            let drag_vis = dock
+                .icon_drag
+                .as_ref()
+                .filter(|d| d.active)
+                .map(|d| (d.item_key.as_str(), d.cur_x_dip));
             let ok = surface.render_morph_layered(
                 dock.hwnd,
                 canvas_x_px,
@@ -2648,6 +2820,7 @@ impl AppState {
                 &dock.hover_amounts,
                 dock.hover_widget,
                 active_panel,
+                drag_vis,
                 &mut self.icon_cache,
             );
             if !ok {
@@ -2846,7 +3019,7 @@ impl AppState {
                         && cursor.x <= dock.last_x_px + dock.last_w_px + pad
                         && cursor.y >= dock.last_y_px - pad;
 
-                    if in_dock_zone || in_popover || start_open {
+                    if in_dock_zone || in_popover || start_open || dock.icon_drag.is_some() {
                         dock.collapse_deadline = None;
                     } else {
                         match dock.collapse_deadline {
@@ -2867,12 +3040,13 @@ impl AppState {
                     }
                 }
 
-                let in_vis = dock.is_expanded
-                    && on_monitor
-                    && cursor.x >= dock.last_x_px
-                    && cursor.x <= dock.last_x_px + dock.last_w_px
-                    && cursor.y >= dock.last_y_px
-                    && cursor.y <= dock.last_y_px + dock.last_h_px;
+                let in_vis = dock.icon_drag.is_some()
+                    || (dock.is_expanded
+                        && on_monitor
+                        && cursor.x >= dock.last_x_px
+                        && cursor.x <= dock.last_x_px + dock.last_w_px
+                        && cursor.y >= dock.last_y_px
+                        && cursor.y <= dock.last_y_px + dock.last_h_px);
                 Self::set_dock_click_through(dock, !in_vis);
             }
         }
@@ -2928,13 +3102,13 @@ impl AppState {
                     0.0f32
                 };
                 let rate = if target_exp > dock.expand_progress {
-                    18.0f32
+                    20.0f32
                 } else {
-                    30.0f32
+                    28.0f32
                 };
                 let exp_alpha = 1.0 - (-rate * dt).exp();
                 let exp_diff = target_exp - dock.expand_progress;
-                if exp_diff.abs() > 0.004 {
+                if exp_diff.abs() > 0.0015 {
                     dock.expand_progress += exp_diff * exp_alpha;
                     need_render = true;
                     any_active = true;
@@ -3304,9 +3478,26 @@ unsafe extern "system" fn context_menu_wndproc(
     }
 }
 
+fn open_shell_target(target: &str) {
+    let wide: Vec<u16> = OsStr::new(target)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let _ = ShellExecuteW(
+            HWND::default(),
+            w!("open"),
+            PCWSTR(wide.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
 unsafe fn execute_context_menu_command(cmd: u32, target: ContextMenuTarget) {
     match target {
-        ContextMenuTarget::Dock { hit_item } => {
+        ContextMenuTarget::Dock { dock_key, hit_item } => {
             APP_STATE.with(|s| {
                 if let Ok(mut b) = s.try_borrow_mut() {
                     if let Some(st) = b.as_mut() {
@@ -3317,6 +3508,111 @@ unsafe fn execute_context_menu_command(cmd: u32, target: ContextMenuTarget) {
             match cmd {
                 CTX_TASK_MANAGER => {
                     open_task_manager();
+                }
+                CTX_OPEN_TERMINAL => {
+                    open_shell_target("wt.exe");
+                }
+                CTX_OPEN_EXPLORER => {
+                    open_shell_target("explorer.exe");
+                }
+                CTX_OPEN_WIN_SETTINGS => {
+                    open_shell_target("ms-settings:");
+                }
+                CTX_OPEN_APPS_FEATURES => {
+                    open_shell_target("ms-settings:appsfeatures");
+                }
+                CTX_OPEN_DISPLAY_SETTINGS => {
+                    open_shell_target("ms-settings:display");
+                }
+                CTX_OPEN_SYSTEM_INFO => {
+                    open_shell_target("ms-settings:about");
+                }
+                CTX_OPEN_DEVICE_MGR => {
+                    open_shell_target("devmgmt.msc");
+                }
+                CTX_OPEN_DISK_MGR => {
+                    open_shell_target("diskmgmt.msc");
+                }
+                CTX_OPEN_NETWORK_SETTINGS => {
+                    open_shell_target("ms-settings:network");
+                }
+                CTX_OPEN_RUN => {
+                    let _ = Command::new("explorer.exe")
+                        .arg("shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}")
+                        .spawn();
+                }
+                CTX_OPEN_SOUND_SETTINGS => {
+                    open_shell_target("ms-settings:sound");
+                }
+                CTX_OPEN_DATE_SETTINGS => {
+                    open_shell_target("ms-settings:dateandtime");
+                }
+                CTX_OPEN_NOTIF_SETTINGS => {
+                    open_shell_target("ms-settings:notifications");
+                }
+                CTX_OPEN_MEDIA_CARD => {
+                    APP_STATE.with(|s| {
+                        if let Ok(mut b) = s.try_borrow_mut() {
+                            if let Some(st) = b.as_mut() {
+                                st.toggle_media_card_for_dock(dock_key);
+                            }
+                        }
+                    });
+                }
+                CTX_MEDIA_PLAY_PAUSE => {
+                    trigger_media_action(MediaAction::PlayPause);
+                }
+                CTX_MEDIA_NEXT => {
+                    trigger_media_action(MediaAction::Next);
+                }
+                CTX_OPEN_CONTROL_CENTER => {
+                    APP_STATE.with(|s| {
+                        if let Ok(mut b) = s.try_borrow_mut() {
+                            if let Some(st) = b.as_mut() {
+                                st.toggle_unified_center_for_dock(dock_key);
+                            }
+                        }
+                    });
+                }
+                CTX_OPEN_USAGE => {
+                    APP_STATE.with(|s| {
+                        if let Ok(mut b) = s.try_borrow_mut() {
+                            if let Some(st) = b.as_mut() {
+                                st.toggle_usage_popover_for_dock(dock_key);
+                            }
+                        }
+                    });
+                }
+                CTX_HIDE_USAGE => {
+                    APP_STATE.with(|s| {
+                        if let Ok(mut b) = s.try_borrow_mut() {
+                            if let Some(st) = b.as_mut() {
+                                st.config.layout.show_usage = false;
+                                st.save_config_silently();
+                                st.refresh_windows_and_redraw(true);
+                            }
+                        }
+                    });
+                }
+                CTX_OPEN_TRAY => {
+                    APP_STATE.with(|s| {
+                        if let Ok(mut b) = s.try_borrow_mut() {
+                            if let Some(st) = b.as_mut() {
+                                st.toggle_tray_popover_for_dock(dock_key);
+                            }
+                        }
+                    });
+                }
+                CTX_HIDE_TRAY => {
+                    APP_STATE.with(|s| {
+                        if let Ok(mut b) = s.try_borrow_mut() {
+                            if let Some(st) = b.as_mut() {
+                                st.config.layout.show_tray_button = false;
+                                st.save_config_silently();
+                                st.refresh_windows_and_redraw(true);
+                            }
+                        }
+                    });
                 }
                 CTX_TOGGLE_MEDIA => {
                     APP_STATE.with(|s| {
@@ -4930,8 +5226,9 @@ unsafe extern "system" fn controller_wndproc(
                         {
                             return;
                         }
+                        let prev = st.config.clone();
                         st.config = Config::load_or_create();
-                        st.sync_taskbar_and_docks(true);
+                        st.apply_config_update(&prev);
                     }
                 }
             });
@@ -4942,10 +5239,7 @@ unsafe extern "system" fn controller_wndproc(
                 if let Ok(mut b) = s.try_borrow_mut() {
                     if let Some(st) = b.as_mut() {
                         let latest = WindowsTaskbarSettings::read_from_registry();
-                        let changed = latest.mm_taskbar_enabled
-                            != st.win_settings.mm_taskbar_enabled
-                            || latest.mm_taskbar_mode != st.win_settings.mm_taskbar_mode
-                            || latest.alignment != st.win_settings.alignment;
+                        let changed = latest.mm_taskbar_mode != st.win_settings.mm_taskbar_mode;
                         if changed {
                             st.win_settings = latest;
                             st.sync_taskbar_and_docks(true);
@@ -5118,7 +5412,7 @@ unsafe extern "system" fn controller_wndproc(
         WM_DESTROY => {
             let _ = UnregisterHotKey(hwnd, HOTKEY_TOGGLE_DOCK);
             let _ = UnregisterHotKey(hwnd, HOTKEY_START_MENU);
-            CONTROLLER_HWND_GLOBAL.store(0, Ordering::SeqCst);
+            clear_controller_hwnd();
             APP_STATE.with(|s| {
                 if let Ok(mut b) = s.try_borrow_mut() {
                     if let Some(mut st) = b.take() {
@@ -5146,8 +5440,8 @@ unsafe extern "system" fn controller_wndproc(
                         if let Some(pop) = st.window_preview.take() {
                             let _ = DestroyWindow(pop.hwnd);
                         }
-                        if let Some(v) = st.visualizer.take() {
-                            st.viz_enabled.store(false, Ordering::Relaxed);
+                        st.viz_enabled.store(false, Ordering::Relaxed);
+                        for (_, v) in st.visualizers.drain() {
                             let _ = DestroyWindow(v.hwnd);
                         }
                         if let Some(vh) = st.volume_hud.take() {
@@ -5216,6 +5510,150 @@ unsafe extern "system" fn dock_wndproc(
             APP_STATE.with(|s| {
                 if let Ok(mut b) = s.try_borrow_mut() {
                     if let Some(st) = b.as_mut() {
+                        let mut drag_handled = false;
+                        let mut hide_pops_for_drag = false;
+                        let mut rebuild_dock_items = false;
+
+                        if let Some(dock) = st.docks.get_mut(&key) {
+                            if let Some(ref mut drag) = dock.icon_drag {
+                                let x_dip = (x_px - dock.visible_client_rect.left as f32)
+                                    / dock.monitor.scale;
+                                drag.cur_x_dip = x_dip;
+                                if !drag.active && (x_dip - drag.start_x_dip).abs() >= 6.0 {
+                                    drag.active = true;
+                                    hide_pops_for_drag = true;
+                                }
+                                if drag.active {
+                                    drag_handled = true;
+                                    let target_slot = dock
+                                        .layout
+                                        .slots
+                                        .iter()
+                                        .min_by(|a, b| {
+                                            let ac = (a.rect.left + a.rect.right) * 0.5;
+                                            let bc = (b.rect.left + b.rect.right) * 0.5;
+                                            (ac - x_dip)
+                                                .abs()
+                                                .partial_cmp(&(bc - x_dip).abs())
+                                                .unwrap_or(std::cmp::Ordering::Equal)
+                                        })
+                                        .and_then(|sl| dock.items.get(sl.index).cloned());
+
+                                    if let Some(target_item) = target_slot {
+                                        if target_item.key != drag.item_key {
+                                            if drag.is_pinned && target_item.is_pinned {
+                                                if let (Some(from_pid), Some(to_pid)) = (
+                                                    drag.pinned_id.as_deref(),
+                                                    target_item.pinned_id.as_deref(),
+                                                ) {
+                                                    let fi = st
+                                                        .config
+                                                        .pinned_apps
+                                                        .iter()
+                                                        .position(|p| p.id == from_pid);
+                                                    let ti = st
+                                                        .config
+                                                        .pinned_apps
+                                                        .iter()
+                                                        .position(|p| p.id == to_pid);
+                                                    if let (Some(f), Some(t)) = (fi, ti) {
+                                                        let moved = st.config.pinned_apps.remove(f);
+                                                        st.config.pinned_apps.insert(t, moved);
+                                                        drag.config_dirty = true;
+                                                        rebuild_dock_items = true;
+                                                    }
+                                                }
+                                            } else if !drag.is_pinned && !target_item.is_pinned {
+                                                let fi = dock
+                                                    .stable_order
+                                                    .iter()
+                                                    .position(|k| k == &drag.item_key);
+                                                let ti = dock
+                                                    .stable_order
+                                                    .iter()
+                                                    .position(|k| k == &target_item.key);
+                                                if let (Some(f), Some(t)) = (fi, ti) {
+                                                    let moved = dock.stable_order.remove(f);
+                                                    dock.stable_order.insert(t, moved);
+                                                    rebuild_dock_items = true;
+                                                }
+                                            } else if !drag.is_pinned
+                                                && target_item.is_pinned
+                                                && st.config.layout.show_pinned_apps
+                                            {
+                                                if let Some(src_item) = dock
+                                                    .items
+                                                    .iter()
+                                                    .find(|it| it.key == drag.item_key)
+                                                    .cloned()
+                                                {
+                                                    if !src_item.exe_path.is_empty() {
+                                                        let new_pin =
+                                                            make_pinned_from_item(&src_item);
+                                                        let new_id = new_pin.id.clone();
+                                                        let insert_at = target_item
+                                                            .pinned_id
+                                                            .as_deref()
+                                                            .and_then(|pid| {
+                                                                st.config
+                                                                    .pinned_apps
+                                                                    .iter()
+                                                                    .position(|p| p.id == pid)
+                                                            })
+                                                            .unwrap_or(st.config.pinned_apps.len());
+                                                        st.config
+                                                            .pinned_apps
+                                                            .insert(insert_at, new_pin);
+                                                        drag.is_pinned = true;
+                                                        drag.pinned_id = Some(new_id.clone());
+                                                        drag.item_key = format!("pin:{}", new_id);
+                                                        drag.config_dirty = true;
+                                                        rebuild_dock_items = true;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if hide_pops_for_drag {
+                            st.hide_all_popovers();
+                        }
+                        if rebuild_dock_items {
+                            let all_windows = enumerate_user_windows();
+                            let media = st.current_media();
+                            let usage = st.current_usage();
+                            if let Some(dock) = st.docks.get_mut(&key) {
+                                let (items, _) = build_dock_items_for_monitor(
+                                    &st.config,
+                                    &all_windows,
+                                    dock.monitor.hmonitor,
+                                    dock.monitor.is_primary,
+                                    st.effective.window_filter_mode,
+                                    &mut dock.stable_order,
+                                );
+                                dock.hover_amounts = vec![0.0; items.len()];
+                                dock.hover_index = None;
+                                dock.items = items;
+                                let max_w_dip =
+                                    ((dock.monitor.width() as f32 / dock.monitor.scale) - 24.0)
+                                        .max(200.0);
+                                dock.layout = compute_dock_layout(
+                                    &st.config,
+                                    &dock.items,
+                                    &media,
+                                    &usage,
+                                    max_w_dip,
+                                );
+                            }
+                        }
+                        if drag_handled {
+                            st.redraw_dock(key);
+                            return;
+                        }
+
                         let mut start_anim = false;
                         let mut widget_changed = false;
                         let mut new_widget = HoverWidget::None;
@@ -5365,8 +5803,95 @@ unsafe extern "system" fn dock_wndproc(
             }
             LRESULT(0)
         }
-        WM_LBUTTONDOWN => LRESULT(0),
+        WM_LBUTTONDOWN => {
+            let x_px = (lparam.0 & 0xFFFF) as i16 as f32;
+            let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            let mut captured = false;
+            APP_STATE.with(|s| {
+                if let Ok(mut b) = s.try_borrow_mut() {
+                    if let Some(st) = b.as_mut() {
+                        if let Some(dock) = st.docks.get_mut(&key) {
+                            if dock.is_expanded {
+                                let x_dip = (x_px - dock.visible_client_rect.left as f32)
+                                    / dock.monitor.scale;
+                                let y_dip = (y_px - dock.visible_client_rect.top as f32)
+                                    / dock.monitor.scale;
+                                if let Some(slot) = dock
+                                    .layout
+                                    .slots
+                                    .iter()
+                                    .find(|sl| rect_contains(&sl.rect, x_dip, y_dip))
+                                {
+                                    if let Some(it) = dock.items.get(slot.index) {
+                                        dock.icon_drag = Some(DockIconDrag {
+                                            item_key: it.key.clone(),
+                                            pinned_id: it.pinned_id.clone(),
+                                            is_pinned: it.is_pinned,
+                                            start_x_dip: x_dip,
+                                            cur_x_dip: x_dip,
+                                            active: false,
+                                            config_dirty: false,
+                                        });
+                                        captured = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+            if captured {
+                SetCapture(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            APP_STATE.with(|s| {
+                if let Ok(mut b) = s.try_borrow_mut() {
+                    if let Some(st) = b.as_mut() {
+                        let finished = st.docks.get_mut(&key).and_then(|d| d.icon_drag.take());
+                        if let Some(drag) = finished {
+                            if drag.config_dirty {
+                                st.save_config_silently();
+                                st.refresh_windows_and_redraw(true);
+                            } else if drag.active {
+                                st.redraw_dock(key);
+                            }
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
         WM_LBUTTONUP => {
+            let mut finished_drag = false;
+            let mut had_capture = false;
+            APP_STATE.with(|s| {
+                if let Ok(mut b) = s.try_borrow_mut() {
+                    if let Some(st) = b.as_mut() {
+                        if let Some(drag) = st.docks.get_mut(&key).and_then(|d| d.icon_drag.take())
+                        {
+                            had_capture = true;
+                            if drag.active {
+                                finished_drag = true;
+                                if drag.config_dirty {
+                                    st.save_config_silently();
+                                    st.refresh_windows_and_redraw(true);
+                                } else {
+                                    st.redraw_dock(key);
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+            if had_capture {
+                let _ = ReleaseCapture();
+            }
+            if finished_drag {
+                return LRESULT(0);
+            }
+
             let x_px = (lparam.0 & 0xFFFF) as i16 as f32;
             let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
 
@@ -5556,39 +6081,21 @@ unsafe extern "system" fn dock_wndproc(
         WM_RBUTTONUP => {
             let x_px = (lparam.0 & 0xFFFF) as i16 as f32;
             let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
-            let on_media = APP_STATE.with(|s| {
-                s.try_borrow()
-                    .ok()
-                    .and_then(|b| {
-                        b.as_ref().and_then(|st| {
-                            st.docks.get(&key).map(|d| {
-                                d.layout.media.as_ref().is_some_and(|m| {
-                                    let xd = (x_px - d.visible_client_rect.left as f32)
-                                        / d.monitor.scale;
-                                    let yd =
-                                        (y_px - d.visible_client_rect.top as f32) / d.monitor.scale;
-                                    rect_contains(&m.container, xd, yd)
-                                })
-                            })
-                        })
-                    })
-                    .unwrap_or(false)
-            });
-            if on_media {
-                APP_STATE.with(|s| {
-                    if let Ok(mut b) = s.try_borrow_mut() {
-                        if let Some(st) = b.as_mut() {
-                            st.toggle_media_card_for_dock(key);
-                        }
-                    }
-                });
-            } else {
-                handle_dock_right_click(hwnd, key, x_px, y_px);
-            }
+            handle_dock_right_click(hwnd, key, x_px, y_px);
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+enum DockRightClickZone {
+    EmptyBar,
+    App(DockItem),
+    Start,
+    Media,
+    Usage,
+    Tray,
+    Clock,
 }
 
 unsafe fn handle_dock_right_click(_hwnd: HWND, key: isize, x_px: f32, y_px: f32) {
@@ -5596,7 +6103,7 @@ unsafe fn handle_dock_right_click(_hwnd: HWND, key: isize, x_px: f32, y_px: f32)
         if let Ok(mut b) = s.try_borrow_mut() {
             if let Some(st) = b.as_mut() {
                 st.hide_all_popovers();
-                let mut hit_item: Option<DockItem> = None;
+                let mut zone = DockRightClickZone::EmptyBar;
                 let mut mon_opt: Option<MonitorInfo> = None;
                 if let Some(dock) = st.docks.get(&key) {
                     mon_opt = Some(dock.monitor.clone());
@@ -5611,7 +6118,44 @@ unsafe fn handle_dock_right_click(_hwnd: HWND, key: isize, x_px: f32, y_px: f32)
                             .iter()
                             .find(|sl| rect_contains(&sl.rect, x_dip, y_dip))
                         {
-                            hit_item = dock.items.get(slot.index).cloned();
+                            if let Some(item) = dock.items.get(slot.index).cloned() {
+                                zone = DockRightClickZone::App(item);
+                            }
+                        } else if dock
+                            .layout
+                            .start_rect
+                            .as_ref()
+                            .is_some_and(|r| rect_contains(r, x_dip, y_dip))
+                        {
+                            zone = DockRightClickZone::Start;
+                        } else if dock
+                            .layout
+                            .media
+                            .as_ref()
+                            .is_some_and(|m| rect_contains(&m.container, x_dip, y_dip))
+                        {
+                            zone = DockRightClickZone::Media;
+                        } else if dock
+                            .layout
+                            .usage_rect
+                            .as_ref()
+                            .is_some_and(|r| rect_contains(r, x_dip, y_dip))
+                        {
+                            zone = DockRightClickZone::Usage;
+                        } else if dock
+                            .layout
+                            .tray_rect
+                            .as_ref()
+                            .is_some_and(|r| rect_contains(r, x_dip, y_dip))
+                        {
+                            zone = DockRightClickZone::Tray;
+                        } else if dock
+                            .layout
+                            .clock_rect
+                            .as_ref()
+                            .is_some_and(|r| rect_contains(r, x_dip, y_dip))
+                        {
+                            zone = DockRightClickZone::Clock;
                         }
                     }
                 }
@@ -5620,117 +6164,341 @@ unsafe fn handle_dock_right_click(_hwnd: HWND, key: isize, x_px: f32, y_px: f32)
                 };
 
                 let mut entries: Vec<ContextMenuEntry> = Vec::new();
-                if let Some(ref item) = hit_item {
-                    if item.is_running() {
+                let mut hit_item: Option<DockItem> = None;
+
+                match zone {
+                    DockRightClickZone::App(item) => {
+                        if item.is_running() {
+                            entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                                id: CTX_FOCUS,
+                                label: "Focus / Minimize".into(),
+                                icon: ContextMenuIcon::Open,
+                                checked: None,
+                                danger: false,
+                                shortcut: None,
+                            }));
+                        }
+                        if !item.exe_path.is_empty() {
+                            entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                                id: CTX_NEW_INSTANCE,
+                                label: if item.is_running() {
+                                    "Open New Window".into()
+                                } else {
+                                    "Open".into()
+                                },
+                                icon: ContextMenuIcon::NewWindow,
+                                checked: None,
+                                danger: false,
+                                shortcut: None,
+                            }));
+                            entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                                id: CTX_TOGGLE_PIN,
+                                label: if item.is_pinned {
+                                    "Unpin from Dock".into()
+                                } else {
+                                    "Pin to Dock".into()
+                                },
+                                icon: ContextMenuIcon::Pin,
+                                checked: None,
+                                danger: false,
+                                shortcut: None,
+                            }));
+                        }
+                        if item.is_running() {
+                            entries.push(ContextMenuEntry::Separator);
+                            entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                                id: CTX_CLOSE,
+                                label: "Close Window".into(),
+                                icon: ContextMenuIcon::Close,
+                                checked: None,
+                                danger: true,
+                                shortcut: None,
+                            }));
+                        }
+                        hit_item = Some(item);
+                    }
+                    DockRightClickZone::Start => {
                         entries.push(ContextMenuEntry::Action(ContextMenuItem {
-                            id: CTX_FOCUS,
-                            label: "Focus / Minimize".into(),
-                            icon: ContextMenuIcon::Open,
+                            id: CTX_OPEN_APPS_FEATURES,
+                            label: "Installed Apps".into(),
+                            icon: ContextMenuIcon::Taskbar,
                             checked: None,
                             danger: false,
                             shortcut: None,
                         }));
-                    }
-                    if !item.exe_path.is_empty() {
                         entries.push(ContextMenuEntry::Action(ContextMenuItem {
-                            id: CTX_NEW_INSTANCE,
-                            label: "Open New Window".into(),
+                            id: CTX_OPEN_DISPLAY_SETTINGS,
+                            label: "Display Settings".into(),
                             icon: ContextMenuIcon::NewWindow,
                             checked: None,
                             danger: false,
                             shortcut: None,
                         }));
                         entries.push(ContextMenuEntry::Action(ContextMenuItem {
-                            id: CTX_TOGGLE_PIN,
-                            label: if item.is_pinned {
-                                "Unpin from Bar".into()
-                            } else {
-                                "Pin to Bar".into()
-                            },
-                            icon: ContextMenuIcon::Pin,
+                            id: CTX_OPEN_SYSTEM_INFO,
+                            label: "System".into(),
+                            icon: ContextMenuIcon::Sliders,
+                            checked: None,
+                            danger: false,
+                            shortcut: None,
+                        }));
+                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                            id: CTX_OPEN_DEVICE_MGR,
+                            label: "Device Manager".into(),
+                            icon: ContextMenuIcon::Activity,
+                            checked: None,
+                            danger: false,
+                            shortcut: None,
+                        }));
+                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                            id: CTX_OPEN_DISK_MGR,
+                            label: "Disk Management".into(),
+                            icon: ContextMenuIcon::Taskbar,
+                            checked: None,
+                            danger: false,
+                            shortcut: None,
+                        }));
+                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                            id: CTX_OPEN_NETWORK_SETTINGS,
+                            label: "Network Connections".into(),
+                            icon: ContextMenuIcon::Waves,
+                            checked: None,
+                            danger: false,
+                            shortcut: None,
+                        }));
+                        entries.push(ContextMenuEntry::Separator);
+                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                            id: CTX_OPEN_TERMINAL,
+                            label: "Terminal".into(),
+                            icon: ContextMenuIcon::Open,
+                            checked: None,
+                            danger: false,
+                            shortcut: None,
+                        }));
+                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                            id: CTX_TASK_MANAGER,
+                            label: "Task Manager".into(),
+                            icon: ContextMenuIcon::Activity,
+                            checked: None,
+                            danger: false,
+                            shortcut: Some("Ctrl+Shift+Esc".into()),
+                        }));
+                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                            id: CTX_OPEN_WIN_SETTINGS,
+                            label: "Windows Settings".into(),
+                            icon: ContextMenuIcon::Sliders,
+                            checked: None,
+                            danger: false,
+                            shortcut: None,
+                        }));
+                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                            id: CTX_OPEN_EXPLORER,
+                            label: "File Explorer".into(),
+                            icon: ContextMenuIcon::NewWindow,
+                            checked: None,
+                            danger: false,
+                            shortcut: None,
+                        }));
+                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                            id: CTX_OPEN_RUN,
+                            label: "Run".into(),
+                            icon: ContextMenuIcon::Open,
+                            checked: None,
+                            danger: false,
+                            shortcut: Some("Win+R".into()),
+                        }));
+                        entries.push(ContextMenuEntry::Separator);
+                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                            id: CTX_SETTINGS,
+                            label: "Riceland Studio".into(),
+                            icon: ContextMenuIcon::Sliders,
                             checked: None,
                             danger: false,
                             shortcut: None,
                         }));
                     }
-                    if item.is_running() {
+                    DockRightClickZone::Media => {
                         entries.push(ContextMenuEntry::Action(ContextMenuItem {
-                            id: CTX_CLOSE,
-                            label: "Close Window".into(),
+                            id: CTX_OPEN_MEDIA_CARD,
+                            label: "Open Media Card".into(),
+                            icon: ContextMenuIcon::Music,
+                            checked: None,
+                            danger: false,
+                            shortcut: None,
+                        }));
+                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                            id: CTX_MEDIA_PLAY_PAUSE,
+                            label: "Play / Pause".into(),
+                            icon: ContextMenuIcon::Open,
+                            checked: None,
+                            danger: false,
+                            shortcut: None,
+                        }));
+                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                            id: CTX_MEDIA_NEXT,
+                            label: "Next Track".into(),
+                            icon: ContextMenuIcon::NewWindow,
+                            checked: None,
+                            danger: false,
+                            shortcut: None,
+                        }));
+                        entries.push(ContextMenuEntry::Separator);
+                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                            id: CTX_TOGGLE_VIZ,
+                            label: "Audio Wave Bars".into(),
+                            icon: ContextMenuIcon::Waves,
+                            checked: Some(st.config.layout.show_visualizer),
+                            danger: false,
+                            shortcut: None,
+                        }));
+                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                            id: CTX_TOGGLE_MEDIA,
+                            label: "Hide Music Widget".into(),
                             icon: ContextMenuIcon::Close,
+                            checked: None,
+                            danger: false,
+                            shortcut: None,
+                        }));
+                    }
+                    DockRightClickZone::Clock => {
+                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                            id: CTX_OPEN_CONTROL_CENTER,
+                            label: "Open Control Center".into(),
+                            icon: ContextMenuIcon::Sliders,
+                            checked: None,
+                            danger: false,
+                            shortcut: None,
+                        }));
+                        entries.push(ContextMenuEntry::Separator);
+                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                            id: CTX_OPEN_SOUND_SETTINGS,
+                            label: "Sound Settings".into(),
+                            icon: ContextMenuIcon::Music,
+                            checked: None,
+                            danger: false,
+                            shortcut: None,
+                        }));
+                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                            id: CTX_OPEN_DATE_SETTINGS,
+                            label: "Date & Time Settings".into(),
+                            icon: ContextMenuIcon::Open,
+                            checked: None,
+                            danger: false,
+                            shortcut: None,
+                        }));
+                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                            id: CTX_OPEN_NOTIF_SETTINGS,
+                            label: "Notification Settings".into(),
+                            icon: ContextMenuIcon::Activity,
+                            checked: None,
+                            danger: false,
+                            shortcut: None,
+                        }));
+                    }
+                    DockRightClickZone::Usage => {
+                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                            id: CTX_OPEN_USAGE,
+                            label: "Open AI Usage".into(),
+                            icon: ContextMenuIcon::Activity,
+                            checked: None,
+                            danger: false,
+                            shortcut: None,
+                        }));
+                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                            id: CTX_HIDE_USAGE,
+                            label: "Hide AI Usage".into(),
+                            icon: ContextMenuIcon::Close,
+                            checked: None,
+                            danger: false,
+                            shortcut: None,
+                        }));
+                    }
+                    DockRightClickZone::Tray => {
+                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                            id: CTX_OPEN_TRAY,
+                            label: "Open System Tray".into(),
+                            icon: ContextMenuIcon::Open,
+                            checked: None,
+                            danger: false,
+                            shortcut: None,
+                        }));
+                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                            id: CTX_TASK_MANAGER,
+                            label: "Task Manager".into(),
+                            icon: ContextMenuIcon::Activity,
+                            checked: None,
+                            danger: false,
+                            shortcut: Some("Ctrl+Shift+Esc".into()),
+                        }));
+                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                            id: CTX_HIDE_TRAY,
+                            label: "Hide Tray Button".into(),
+                            icon: ContextMenuIcon::Close,
+                            checked: None,
+                            danger: false,
+                            shortcut: None,
+                        }));
+                    }
+                    DockRightClickZone::EmptyBar => {
+                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                            id: CTX_TASK_MANAGER,
+                            label: "Task Manager".into(),
+                            icon: ContextMenuIcon::Activity,
+                            checked: None,
+                            danger: false,
+                            shortcut: Some("Ctrl+Shift+Esc".into()),
+                        }));
+                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                            id: CTX_SETTINGS,
+                            label: "Riceland Studio".into(),
+                            icon: ContextMenuIcon::Sliders,
+                            checked: None,
+                            danger: false,
+                            shortcut: None,
+                        }));
+                        entries.push(ContextMenuEntry::Separator);
+                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                            id: CTX_RESTORE_TASKBAR,
+                            label: "Restore Windows Taskbar".into(),
+                            icon: ContextMenuIcon::Taskbar,
+                            checked: None,
+                            danger: false,
+                            shortcut: None,
+                        }));
+                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                            id: CTX_RESTART,
+                            label: "Restart Riceland".into(),
+                            icon: ContextMenuIcon::Refresh,
+                            checked: None,
+                            danger: false,
+                            shortcut: None,
+                        }));
+                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                            id: CTX_QUIT,
+                            label: "Quit Riceland".into(),
+                            icon: ContextMenuIcon::Power,
                             checked: None,
                             danger: true,
                             shortcut: None,
                         }));
                     }
-                    entries.push(ContextMenuEntry::Separator);
                 }
-
-                entries.push(ContextMenuEntry::Action(ContextMenuItem {
-                    id: CTX_TASK_MANAGER,
-                    label: "Task Manager".into(),
-                    icon: ContextMenuIcon::Activity,
-                    checked: None,
-                    danger: false,
-                    shortcut: Some("Ctrl+Shift+Esc".into()),
-                }));
-                entries.push(ContextMenuEntry::Action(ContextMenuItem {
-                    id: CTX_SETTINGS,
-                    label: "Riceland Studio".into(),
-                    icon: ContextMenuIcon::Sliders,
-                    checked: None,
-                    danger: false,
-                    shortcut: None,
-                }));
-                entries.push(ContextMenuEntry::Separator);
-                entries.push(ContextMenuEntry::Action(ContextMenuItem {
-                    id: CTX_TOGGLE_MEDIA,
-                    label: "Music Widget in Bar".into(),
-                    icon: ContextMenuIcon::Music,
-                    checked: Some(st.config.layout.show_media),
-                    danger: false,
-                    shortcut: None,
-                }));
-                entries.push(ContextMenuEntry::Action(ContextMenuItem {
-                    id: CTX_TOGGLE_VIZ,
-                    label: "Audio Wave Bars".into(),
-                    icon: ContextMenuIcon::Waves,
-                    checked: Some(st.config.layout.show_visualizer),
-                    danger: false,
-                    shortcut: None,
-                }));
-                entries.push(ContextMenuEntry::Separator);
-                entries.push(ContextMenuEntry::Action(ContextMenuItem {
-                    id: CTX_RESTORE_TASKBAR,
-                    label: "Restore Windows Taskbar".into(),
-                    icon: ContextMenuIcon::Taskbar,
-                    checked: None,
-                    danger: false,
-                    shortcut: None,
-                }));
-                entries.push(ContextMenuEntry::Action(ContextMenuItem {
-                    id: CTX_RESTART,
-                    label: "Restart Riceland".into(),
-                    icon: ContextMenuIcon::Refresh,
-                    checked: None,
-                    danger: false,
-                    shortcut: None,
-                }));
-                entries.push(ContextMenuEntry::Action(ContextMenuItem {
-                    id: CTX_QUIT,
-                    label: "Quit Riceland".into(),
-                    icon: ContextMenuIcon::Power,
-                    checked: None,
-                    danger: true,
-                    shortcut: None,
-                }));
 
                 let mut pt = POINT::default();
                 let _ = GetCursorPos(&mut pt);
                 if let Some(dock) = st.docks.get(&key) {
                     pt.y = dock.last_y_px;
                 }
-                st.show_context_menu(entries, ContextMenuTarget::Dock { hit_item }, pt, mon, true);
+                st.show_context_menu(
+                    entries,
+                    ContextMenuTarget::Dock {
+                        dock_key: key,
+                        hit_item,
+                    },
+                    pt,
+                    mon,
+                    true,
+                );
             }
         }
     });

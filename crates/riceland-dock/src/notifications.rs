@@ -8,7 +8,7 @@ use windows::UI::Notifications::Management::{
 };
 use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds};
 
-use crate::dock_window::{post_to_controller, WM_APP_WIDGETS_UPDATED};
+use crate::events::{post_to_controller, WM_APP_WIDGETS_UPDATED};
 use crate::windows_tracker::launch_app;
 
 static DISMISSED_IDS: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();

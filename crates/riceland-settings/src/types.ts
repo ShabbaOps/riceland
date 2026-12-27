@@ -3,8 +3,11 @@ export type WindowFilterMode =
   | "primary_all_secondary_local"
   | "per_display";
 
-export type Alignment = "center" | "left";
-export type BackdropStyle = "solid" | "acrylic" | "blur";
+export type VisualizerDisplayMode =
+  | "audio_display"
+  | "all_displays"
+  | "primary_only";
+
 export type PanelBlock = "controls" | "notifications" | "calendar";
 export type PanelLayoutMode = "stack" | "grid2x2";
 export type DockModule =
@@ -53,16 +56,14 @@ export interface PinnedApp {
 export interface RicelandConfig {
   enabled: boolean;
   hide_native_taskbar: boolean;
-  follow_windows_settings: boolean;
   auto_update: boolean;
   multi_monitor: {
-    show_on_all_displays: boolean | null;
     window_filter_mode: WindowFilterMode | null;
     disabled_monitors: string[];
+    visualizer_display_mode: VisualizerDisplayMode;
+    visualizer_disabled_monitors: string[];
   };
   layout: {
-    alignment: Alignment | null;
-    floating: boolean;
     fullscreen_work_area: boolean;
     hover_expand: boolean;
     hover_threshold: number;
@@ -88,7 +89,6 @@ export interface RicelandConfig {
   };
   appearance: {
     preset: string;
-    backdrop: BackdropStyle;
     dock_opacity: number;
     bar_preset: string;
     bar_color?: string | null;
@@ -119,7 +119,6 @@ export interface RicelandConfig {
 export interface WindowsTaskbarSettings {
   mm_taskbar_enabled: boolean;
   mm_taskbar_mode: WindowFilterMode;
-  alignment: Alignment;
   auto_hide: boolean;
 }
 
