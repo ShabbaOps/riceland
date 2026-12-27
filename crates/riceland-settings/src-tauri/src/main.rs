@@ -36,6 +36,8 @@ struct UpdateCheckResult {
 struct MonitorSummary {
     device_name: String,
     is_primary: bool,
+    left: i32,
+    top: i32,
     width: i32,
     height: i32,
     dpi: u32,
@@ -110,6 +112,8 @@ unsafe extern "system" fn mon_cb(
         list.push(MonitorSummary {
             device_name,
             is_primary: (info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY) != 0,
+            left: r.left,
+            top: r.top,
             width: r.right - r.left,
             height: r.bottom - r.top,
             dpi: dpi_x.max(96),

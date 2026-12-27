@@ -96,6 +96,13 @@ fn collect_running_tool_usage(
     let now = Utc::now();
     let cutoff_5h = now - chrono::Duration::hours(5);
     let cutoff_7d = now - chrono::Duration::days(7);
+    cache.retain(|path, stats| {
+        if !path.exists() {
+            return false;
+        }
+        stats.timestamps.retain(|ts| *ts >= cutoff_7d);
+        true
+    });
 
     let mut out = Vec::new();
 

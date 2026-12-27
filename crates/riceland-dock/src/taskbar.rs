@@ -10,7 +10,9 @@ use windows::Win32::UI::Shell::{
     SHAppBarMessage, ABM_GETSTATE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, ShowWindow, SW_HIDE, SW_SHOW, SW_SHOWNA,
+    FindWindowExW, FindWindowW, GetClassNameW, IsWindowVisible, SetWindowPos, ShowWindow,
+    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
+    SW_SHOWNA,
 };
 
 static ORIGINAL_TASKBAR_STATE: AtomicI32 = AtomicI32::new(-1);
@@ -69,16 +71,63 @@ fn collect_secondary_taskbars() -> Vec<HWND> {
     list
 }
 
+pub fn is_native_taskbar_hwnd(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let mut buf = [0u16; 64];
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) as usize };
+    if len == 0 {
+        return false;
+    }
+    let cls = String::from_utf16_lossy(&buf[..len]);
+    cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd"
+}
+
+pub fn hide_single_taskbar_hwnd(hwnd: HWND) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+        let _ = SetWindowPos(
+            hwnd,
+            HWND::default(),
+            0,
+            0,
+            0,
+            0,
+            SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+        );
+    }
+}
+
+pub fn any_native_taskbar_visible() -> bool {
+    unsafe {
+        if let Ok(primary) = FindWindowW(w!("Shell_TrayWnd"), None) {
+            if !primary.0.is_null() && IsWindowVisible(primary).as_bool() {
+                return true;
+            }
+        }
+        for hwnd in collect_secondary_taskbars() {
+            if !hwnd.0.is_null() && IsWindowVisible(hwnd).as_bool() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub fn hide_native_taskbars() {
     let secondaries = collect_secondary_taskbars();
     unsafe {
         if let Ok(primary) = FindWindowW(w!("Shell_TrayWnd"), None) {
             if !primary.0.is_null() {
-                let _ = ShowWindow(primary, SW_HIDE);
+                hide_single_taskbar_hwnd(primary);
             }
         }
         for hwnd in secondaries {
-            let _ = ShowWindow(hwnd, SW_HIDE);
+            hide_single_taskbar_hwnd(hwnd);
         }
     }
 }

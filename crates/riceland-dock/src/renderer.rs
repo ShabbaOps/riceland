@@ -11,14 +11,26 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Bitmap, ID2D1DCRenderTarget, ID2D1Factory, ID2D1Geometry,
-    ID2D1HwndRenderTarget, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-    D2D1_BITMAP_PROPERTIES, D2D1_CAP_STYLE_ROUND, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    D2D1CreateFactory, ID2D1Bitmap, ID2D1Bitmap1, ID2D1DCRenderTarget, ID2D1Device,
+    ID2D1DeviceContext, ID2D1Factory, ID2D1Factory1, ID2D1Geometry, ID2D1HwndRenderTarget,
+    ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+    D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES, D2D1_BITMAP_PROPERTIES1,
+    D2D1_CAP_STYLE_ROUND, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
     D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
     D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS,
     D2D1_LINE_JOIN_ROUND, D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES,
     D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
+};
+use windows::Win32::Graphics::Direct3D::{
+    D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1,
+    D3D_FEATURE_LEVEL_11_0,
+};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
+};
+use windows::Win32::Graphics::DirectComposition::{
+    DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
@@ -30,7 +42,14 @@ use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
 };
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
+};
+use windows::Win32::Graphics::Dxgi::{
+    IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1, DXGI_PRESENT, DXGI_SCALING_STRETCH,
+    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT,
+};
 use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn, HRGN};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::Controls::MARGINS;
@@ -155,8 +174,55 @@ pub fn apply_window_backdrop(
     }
 }
 
+pub struct GpuDcompContext {
+    _d3d_device: ID3D11Device,
+    dxgi_device: IDXGIDevice,
+    dxgi_factory: IDXGIFactory2,
+    d2d_device: ID2D1Device,
+    dcomp_device: IDCompositionDevice,
+}
+
+impl GpuDcompContext {
+    fn try_new(d2d_factory1: &ID2D1Factory1) -> Option<Self> {
+        unsafe {
+            let feature_levels = [
+                D3D_FEATURE_LEVEL_11_0,
+                D3D_FEATURE_LEVEL_10_1,
+                D3D_FEATURE_LEVEL_10_0,
+            ];
+            let mut d3d_device: Option<ID3D11Device> = None;
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                None,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&feature_levels),
+                D3D11_SDK_VERSION,
+                Some(&mut d3d_device),
+                None,
+                None,
+            )
+            .ok()?;
+            let d3d_device = d3d_device?;
+            let dxgi_device: IDXGIDevice = d3d_device.cast().ok()?;
+            let adapter = dxgi_device.GetAdapter().ok()?;
+            let dxgi_factory: IDXGIFactory2 = adapter.GetParent().ok()?;
+            let d2d_device = d2d_factory1.CreateDevice(&dxgi_device).ok()?;
+            let dcomp_device: IDCompositionDevice = DCompositionCreateDevice(&dxgi_device).ok()?;
+            Some(Self {
+                _d3d_device: d3d_device,
+                dxgi_device,
+                dxgi_factory,
+                d2d_device,
+                dcomp_device,
+            })
+        }
+    }
+}
+
 pub struct D2DContext {
     pub factory: ID2D1Factory,
+    pub gpu: Option<GpuDcompContext>,
     #[allow(dead_code)]
     pub dwrite: IDWriteFactory,
     pub round_stroke: ID2D1StrokeStyle,
@@ -169,10 +235,19 @@ pub struct D2DContext {
 }
 
 impl D2DContext {
+    pub fn has_gpu_dcomp(&self) -> bool {
+        self.gpu.is_some()
+    }
+
     pub fn new() -> Result<Self, String> {
         unsafe {
-            let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
-                .map_err(|e| format!("D2D1CreateFactory failed: {e}"))?;
+            let factory1: ID2D1Factory1 =
+                D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
+                    .map_err(|e| format!("D2D1CreateFactory failed: {e}"))?;
+            let gpu = GpuDcompContext::try_new(&factory1);
+            let factory: ID2D1Factory = factory1
+                .cast()
+                .map_err(|e| format!("ID2D1Factory cast failed: {e}"))?;
 
             let stroke_props = D2D1_STROKE_STYLE_PROPERTIES {
                 startCap: D2D1_CAP_STYLE_ROUND,
@@ -248,6 +323,7 @@ impl D2DContext {
 
             Ok(Self {
                 factory,
+                gpu,
                 dwrite,
                 round_stroke,
                 clock_format,
@@ -622,14 +698,202 @@ pub(crate) fn create_software_rt(
     }
 }
 
-pub struct DockSurface {
+struct GpuDockBackend {
+    dc: ID2D1DeviceContext,
+    swap_chain: IDXGISwapChain1,
+    _dcomp_target: IDCompositionTarget,
+    _dcomp_visual: IDCompositionVisual,
+    target_bmp: Option<ID2D1Bitmap1>,
+    w_px: u32,
+    h_px: u32,
+}
+
+impl GpuDockBackend {
+    fn new(
+        gpu: &GpuDcompContext,
+        hwnd: HWND,
+        w_px: u32,
+        h_px: u32,
+        dpi: u32,
+    ) -> Result<Self, String> {
+        unsafe {
+            let w = w_px.max(2);
+            let h = h_px.max(2);
+            let dc = gpu
+                .d2d_device
+                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)
+                .map_err(|e| format!("CreateDeviceContext failed: {e}"))?;
+            dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            dc.SetDpi(dpi as f32, dpi as f32);
+
+            let desc = DXGI_SWAP_CHAIN_DESC1 {
+                Width: w,
+                Height: h,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                Stereo: false.into(),
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                Scaling: DXGI_SCALING_STRETCH,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+                Flags: 0,
+            };
+            let swap_chain = gpu
+                .dxgi_factory
+                .CreateSwapChainForComposition(&gpu.dxgi_device, &desc, None)
+                .map_err(|e| format!("CreateSwapChainForComposition failed: {e}"))?;
+
+            let target = gpu
+                .dcomp_device
+                .CreateTargetForHwnd(hwnd, true)
+                .map_err(|e| format!("CreateTargetForHwnd failed: {e}"))?;
+            let visual = gpu
+                .dcomp_device
+                .CreateVisual()
+                .map_err(|e| format!("CreateVisual failed: {e}"))?;
+            visual
+                .SetContent(&swap_chain)
+                .map_err(|e| format!("SetContent failed: {e}"))?;
+            target
+                .SetRoot(&visual)
+                .map_err(|e| format!("SetRoot failed: {e}"))?;
+            gpu.dcomp_device
+                .Commit()
+                .map_err(|e| format!("DComp Commit failed: {e}"))?;
+
+            let mut me = Self {
+                dc,
+                swap_chain,
+                _dcomp_target: target,
+                _dcomp_visual: visual,
+                target_bmp: None,
+                w_px: w,
+                h_px: h,
+            };
+            me.bind_backbuffer(dpi)?;
+            Ok(me)
+        }
+    }
+
+    unsafe fn bind_backbuffer(&mut self, dpi: u32) -> Result<(), String> {
+        let surf: IDXGISurface = self
+            .swap_chain
+            .GetBuffer(0)
+            .map_err(|e| format!("SwapChain GetBuffer failed: {e}"))?;
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: dpi as f32,
+            dpiY: dpi as f32,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            ..Default::default()
+        };
+        let bmp = self
+            .dc
+            .CreateBitmapFromDxgiSurface(&surf, Some(&props))
+            .map_err(|e| format!("CreateBitmapFromDxgiSurface failed: {e}"))?;
+        self.dc.SetTarget(&bmp);
+        self.target_bmp = Some(bmp);
+        Ok(())
+    }
+
+    fn ensure_size(&mut self, w_px: u32, h_px: u32, dpi: u32) -> bool {
+        let w = w_px.max(2);
+        let h = h_px.max(2);
+        unsafe {
+            self.dc.SetDpi(dpi as f32, dpi as f32);
+            if self.w_px == w && self.h_px == h && self.target_bmp.is_some() {
+                return true;
+            }
+            self.dc.SetTarget(None);
+            self.target_bmp = None;
+            if self
+                .swap_chain
+                .ResizeBuffers(2, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SWAP_CHAIN_FLAG(0))
+                .is_err()
+            {
+                return false;
+            }
+            self.w_px = w;
+            self.h_px = h;
+            self.bind_backbuffer(dpi).is_ok()
+        }
+    }
+}
+
+struct SoftwareDockBackend {
     rt: ID2D1DCRenderTarget,
     dib: CachedLayeredDib,
+}
+
+enum DockBackend {
+    Gpu(GpuDockBackend),
+    Software(SoftwareDockBackend),
+}
+
+pub struct DockSurface {
+    backend: DockBackend,
+    brush_a: ID2D1SolidColorBrush,
+    brush_b: ID2D1SolidColorBrush,
     bitmaps: HashMap<String, ID2D1Bitmap>,
+    last_cover_key: String,
 }
 
 impl DockSurface {
-    pub fn new(d2d: &D2DContext, dpi: u32) -> Result<Self, String> {
+    pub fn new_for_hwnd(
+        d2d: &D2DContext,
+        hwnd: HWND,
+        w_px: u32,
+        h_px: u32,
+        dpi: u32,
+    ) -> Result<Self, String> {
+        let backend = if let Some(ref gpu) = d2d.gpu {
+            match GpuDockBackend::new(gpu, hwnd, w_px, h_px, dpi) {
+                Ok(g) => DockBackend::Gpu(g),
+                Err(_) => Self::make_software_backend(d2d, dpi)?,
+            }
+        } else {
+            Self::make_software_backend(d2d, dpi)?
+        };
+        let white = D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 1.0,
+        };
+        let (brush_a, brush_b) = unsafe {
+            let rt: &ID2D1RenderTarget = match &backend {
+                DockBackend::Gpu(g) => &g.dc,
+                DockBackend::Software(s) => &s.rt,
+            };
+            let a = rt
+                .CreateSolidColorBrush(&white, None)
+                .map_err(|e| format!("CreateSolidColorBrush failed: {e}"))?;
+            let b = rt
+                .CreateSolidColorBrush(&white, None)
+                .map_err(|e| format!("CreateSolidColorBrush failed: {e}"))?;
+            (a, b)
+        };
+        Ok(Self {
+            backend,
+            brush_a,
+            brush_b,
+            bitmaps: HashMap::new(),
+            last_cover_key: String::new(),
+        })
+    }
+
+    pub fn is_gpu(&self) -> bool {
+        matches!(self.backend, DockBackend::Gpu(_))
+    }
+
+    fn make_software_backend(d2d: &D2DContext, dpi: u32) -> Result<DockBackend, String> {
         unsafe {
             let rt_props = D2D1_RENDER_TARGET_PROPERTIES {
                 r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
@@ -646,11 +910,10 @@ impl DockSurface {
                 .CreateDCRenderTarget(&rt_props)
                 .map_err(|e| format!("CreateDCRenderTarget failed: {e}"))?;
             rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            Ok(Self {
+            Ok(DockBackend::Software(SoftwareDockBackend {
                 rt,
                 dib: CachedLayeredDib::default(),
-                bitmaps: HashMap::new(),
-            })
+            }))
         }
     }
 
@@ -667,8 +930,11 @@ impl DockSurface {
                 dpiX: 96.0,
                 dpiY: 96.0,
             };
-            let created = self
-                .rt
+            let rt: &ID2D1RenderTarget = match &self.backend {
+                DockBackend::Gpu(g) => &g.dc,
+                DockBackend::Software(s) => &s.rt,
+            };
+            let created = rt
                 .CreateBitmap(
                     D2D_SIZE_U {
                         width: bmp.width,
@@ -706,8 +972,17 @@ impl DockSurface {
         unread_notifs: usize,
         icon_cache: &mut IconCache,
     ) -> bool {
-        if !self.dib.ensure(canvas_w_px, canvas_h_px) {
-            return false;
+        match &mut self.backend {
+            DockBackend::Gpu(g) => {
+                if !g.ensure_size(canvas_w_px.max(2) as u32, canvas_h_px.max(2) as u32, dpi) {
+                    return false;
+                }
+            }
+            DockBackend::Software(s) => {
+                if !s.dib.ensure(canvas_w_px, canvas_h_px) {
+                    return false;
+                }
+            }
         }
 
         let t = morph_t.clamp(0.0, 1.0);
@@ -737,6 +1012,13 @@ impl DockSurface {
                 resolved_icons.push(self.get_or_upload_bitmap(&icon_key, &bmp));
             }
             if layout.media.is_some() {
+                if media.cover_key != self.last_cover_key {
+                    if !self.last_cover_key.is_empty() {
+                        self.bitmaps
+                            .remove(&format!("cover:{}", self.last_cover_key));
+                    }
+                    self.last_cover_key = media.cover_key.clone();
+                }
                 media_cover_bmp = media.cover_art.as_ref().and_then(|bmp| {
                     self.get_or_upload_bitmap(&format!("cover:{}", media.cover_key), bmp)
                 });
@@ -744,20 +1026,27 @@ impl DockSurface {
         }
 
         unsafe {
-            self.rt.SetDpi(dpi as f32, dpi as f32);
-            let bind_rect = RECT {
-                left: 0,
-                top: 0,
-                right: canvas_w_px,
-                bottom: canvas_h_px,
-            };
-            if self.rt.BindDC(self.dib.dc(), &bind_rect).is_err() {
-                return false;
+            if let DockBackend::Software(s) = &mut self.backend {
+                s.rt.SetDpi(dpi as f32, dpi as f32);
+                let bind_rect = RECT {
+                    left: 0,
+                    top: 0,
+                    right: canvas_w_px,
+                    bottom: canvas_h_px,
+                };
+                if s.rt.BindDC(s.dib.dc(), &bind_rect).is_err() {
+                    return false;
+                }
             }
 
-            self.rt.BeginDraw();
-            self.rt.SetTransform(&Matrix3x2::identity());
-            self.rt.Clear(Some(&D2D1_COLOR_F {
+            let rt: &ID2D1RenderTarget = match &self.backend {
+                DockBackend::Gpu(g) => &g.dc,
+                DockBackend::Software(s) => &s.rt,
+            };
+
+            rt.BeginDraw();
+            rt.SetTransform(&Matrix3x2::identity());
+            rt.Clear(Some(&D2D1_COLOR_F {
                 r: 0.0,
                 g: 0.0,
                 b: 0.0,
@@ -807,9 +1096,8 @@ impl DockSurface {
                 radiusY: cur_rad,
             };
 
-            if let Ok(bg_brush) = self.rt.CreateSolidColorBrush(&fill_col, None) {
-                self.rt.FillRoundedRectangle(&bg_rect, &bg_brush);
-            }
+            self.brush_a.SetColor(&fill_col);
+            rt.FillRoundedRectangle(&bg_rect, &self.brush_a);
 
             if content_t > 0.01 {
                 let cur_cx = (cur_rect_dip.left + cur_rect_dip.right) * 0.5;
@@ -830,7 +1118,7 @@ impl DockSurface {
                                 opacityBrush: std::mem::ManuallyDrop::new(None),
                                 layerOptions: D2D1_LAYER_OPTIONS_NONE,
                             };
-                            self.rt.PushLayer(&params, None);
+                            rt.PushLayer(&params, None);
                             pushed_layer = true;
                             layer_params_drop = Some(params);
                         }
@@ -839,7 +1127,7 @@ impl DockSurface {
 
                 let tx = cur_cx - (fw * 0.5) * u_scale;
                 let ty = cur_cy - (fh * 0.5) * u_scale;
-                self.rt.SetTransform(&Matrix3x2 {
+                rt.SetTransform(&Matrix3x2 {
                     M11: u_scale,
                     M12: 0.0,
                     M21: 0.0,
@@ -848,64 +1136,40 @@ impl DockSurface {
                     M32: ty,
                 });
 
-                let rt_base: &ID2D1RenderTarget = &self.rt;
-
-                if let Ok(div_brush) = self.rt.CreateSolidColorBrush(&to_d2d(border_col), None) {
-                    for dx in [
-                        layout.left_divider_x,
-                        layout.pinned_divider_x,
-                        layout.right_divider_x,
-                    ]
-                    .into_iter()
-                    .flatten()
-                    {
-                        self.rt.DrawLine(
-                            D2D_POINT_2F { x: dx, y: h * 0.27 },
-                            D2D_POINT_2F { x: dx, y: h * 0.73 },
-                            &div_brush,
-                            1.0,
-                            None,
-                        );
-                    }
+                self.brush_a.SetColor(&to_d2d(border_col));
+                for dx in [
+                    layout.left_divider_x,
+                    layout.pinned_divider_x,
+                    layout.right_divider_x,
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    rt.DrawLine(
+                        D2D_POINT_2F { x: dx, y: h * 0.27 },
+                        D2D_POINT_2F { x: dx, y: h * 0.73 },
+                        &self.brush_a,
+                        1.0,
+                        None,
+                    );
                 }
-
-                let text_brush = self.rt.CreateSolidColorBrush(&to_d2d(text_col), None).ok();
-                let surf_brush = self
-                    .rt
-                    .CreateSolidColorBrush(&to_d2d(surface_col), None)
-                    .ok();
-                let hover_brush = self.rt.CreateSolidColorBrush(&to_d2d(hover_col), None).ok();
-                let accent_brush = self
-                    .rt
-                    .CreateSolidColorBrush(&to_d2d(accent_col), None)
-                    .ok();
-                let border_solid_brush = self
-                    .rt
-                    .CreateSolidColorBrush(&to_d2d(border_col), None)
-                    .ok();
 
                 if let Some(sr) = layout.start_rect {
                     let is_on = active_panel == ActivePanel::Start;
                     if hover_widget == HoverWidget::Start || is_on {
-                        if let Some(sb) = hover_brush.as_ref().or(surf_brush.as_ref()) {
-                            let bg = D2D1_ROUNDED_RECT {
-                                rect: sr,
-                                radiusX: 7.0,
-                                radiusY: 7.0,
-                            };
-                            self.rt.FillRoundedRectangle(&bg, sb);
-                        }
-                    }
-                    if let Some(ref tb) = text_brush {
-                        let cx = (sr.left + sr.right) * 0.5;
-                        let cy = (sr.top + sr.bottom) * 0.5;
-                        let b = if is_on {
-                            accent_brush.as_ref().unwrap_or(tb)
-                        } else {
-                            tb
+                        self.brush_a.SetColor(&to_d2d(hover_col));
+                        let bg = D2D1_ROUNDED_RECT {
+                            rect: sr,
+                            radiusX: 7.0,
+                            radiusY: 7.0,
                         };
-                        draw_start_icon(rt_base, cx, cy, b);
+                        rt.FillRoundedRectangle(&bg, &self.brush_a);
                     }
+                    let cx = (sr.left + sr.right) * 0.5;
+                    let cy = (sr.top + sr.bottom) * 0.5;
+                    self.brush_a
+                        .SetColor(&to_d2d(if is_on { accent_col } else { text_col }));
+                    draw_start_icon(rt, cx, cy, &self.brush_a);
                 }
 
                 if let Some(ref m) = layout.media {
@@ -924,40 +1188,30 @@ impl DockSurface {
                     };
 
                     if let Some(ref cover_bmp) = media_cover_bmp {
-                        draw_rounded_bitmap_cover(
-                            rt_base,
-                            &d2d.factory,
-                            cover_bmp,
-                            m.container,
-                            7.0,
-                        );
+                        draw_rounded_bitmap_cover(rt, &d2d.factory, cover_bmp, m.container, 7.0);
                         let scrim_alpha = if any_media_hover || is_card_open {
                             0.62
                         } else {
                             0.50
                         };
-                        if let Ok(scrim) = self.rt.CreateSolidColorBrush(
-                            &D2D1_COLOR_F {
-                                r: bg_col.r * 0.55,
-                                g: bg_col.g * 0.55,
-                                b: bg_col.b * 0.55,
-                                a: scrim_alpha,
-                            },
-                            None,
-                        ) {
-                            self.rt.FillRoundedRectangle(&pill_rr, &scrim);
-                        }
-                    } else if let Some(ref sb) = surf_brush {
-                        self.rt.FillRoundedRectangle(&pill_rr, sb);
+                        self.brush_a.SetColor(&D2D1_COLOR_F {
+                            r: bg_col.r * 0.55,
+                            g: bg_col.g * 0.55,
+                            b: bg_col.b * 0.55,
+                            a: scrim_alpha,
+                        });
+                        rt.FillRoundedRectangle(&pill_rr, &self.brush_a);
+                    } else {
+                        self.brush_a.SetColor(&to_d2d(surface_col));
+                        rt.FillRoundedRectangle(&pill_rr, &self.brush_a);
                     }
 
-                    if let Some(bb) = if is_card_open {
-                        accent_brush.as_ref()
+                    self.brush_a.SetColor(&to_d2d(if is_card_open {
+                        accent_col
                     } else {
-                        border_solid_brush.as_ref()
-                    } {
-                        self.rt.DrawRoundedRectangle(&pill_rr, bb, 1.0, None);
-                    }
+                        border_col
+                    }));
+                    rt.DrawRoundedRectangle(&pill_rr, &self.brush_a, 1.0, None);
 
                     let hovered_r = match hover_widget {
                         HoverWidget::MediaPrev => Some(m.prev),
@@ -966,70 +1220,57 @@ impl DockSurface {
                         _ => None,
                     };
                     if let Some(hr) = hovered_r {
-                        if let Ok(hl) = self.rt.CreateSolidColorBrush(
-                            &D2D1_COLOR_F {
-                                r: 1.0,
-                                g: 1.0,
-                                b: 1.0,
-                                a: 0.16,
+                        self.brush_a.SetColor(&D2D1_COLOR_F {
+                            r: 1.0,
+                            g: 1.0,
+                            b: 1.0,
+                            a: 0.16,
+                        });
+                        let rr = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: hr.left,
+                                top: hr.top + 3.0,
+                                right: hr.right,
+                                bottom: hr.bottom - 3.0,
                             },
-                            None,
-                        ) {
-                            let rr = D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F {
-                                    left: hr.left,
-                                    top: hr.top + 3.0,
-                                    right: hr.right,
-                                    bottom: hr.bottom - 3.0,
-                                },
-                                radiusX: 5.0,
-                                radiusY: 5.0,
-                            };
-                            self.rt.FillRoundedRectangle(&rr, &hl);
-                        }
+                            radiusX: 5.0,
+                            radiusY: 5.0,
+                        };
+                        rt.FillRoundedRectangle(&rr, &self.brush_a);
                     }
 
-                    let white_b = self
-                        .rt
-                        .CreateSolidColorBrush(
-                            &D2D1_COLOR_F {
-                                r: 0.96,
-                                g: 0.97,
-                                b: 1.0,
-                                a: 0.96,
-                            },
-                            None,
-                        )
-                        .ok();
-                    let icon_b = if media_cover_bmp.is_some() {
-                        white_b.as_ref().or(text_brush.as_ref())
+                    let icon_col = if media_cover_bmp.is_some() {
+                        D2D1_COLOR_F {
+                            r: 0.96,
+                            g: 0.97,
+                            b: 1.0,
+                            a: 0.96,
+                        }
                     } else {
-                        text_brush.as_ref()
+                        to_d2d(text_col)
                     };
-
-                    if let Some(tb) = icon_b {
-                        draw_prev_icon(
-                            rt_base,
-                            &d2d.factory,
-                            (m.prev.left + m.prev.right) * 0.5,
-                            (m.prev.top + m.prev.bottom) * 0.5,
-                            tb,
-                        );
-                        let p_cx = (m.play_pause.left + m.play_pause.right) * 0.5;
-                        let p_cy = (m.play_pause.top + m.play_pause.bottom) * 0.5;
-                        if media.is_playing {
-                            draw_pause_icon(rt_base, p_cx, p_cy, tb);
-                        } else {
-                            draw_play_icon(rt_base, &d2d.factory, p_cx, p_cy, tb);
-                        }
-                        draw_next_icon(
-                            rt_base,
-                            &d2d.factory,
-                            (m.next.left + m.next.right) * 0.5,
-                            (m.next.top + m.next.bottom) * 0.5,
-                            tb,
-                        );
+                    self.brush_a.SetColor(&icon_col);
+                    draw_prev_icon(
+                        rt,
+                        &d2d.factory,
+                        (m.prev.left + m.prev.right) * 0.5,
+                        (m.prev.top + m.prev.bottom) * 0.5,
+                        &self.brush_a,
+                    );
+                    let p_cx = (m.play_pause.left + m.play_pause.right) * 0.5;
+                    let p_cy = (m.play_pause.top + m.play_pause.bottom) * 0.5;
+                    if media.is_playing {
+                        draw_pause_icon(rt, p_cx, p_cy, &self.brush_a);
+                    } else {
+                        draw_play_icon(rt, &d2d.factory, p_cx, p_cy, &self.brush_a);
                     }
+                    draw_next_icon(
+                        rt,
+                        &d2d.factory,
+                        (m.next.left + m.next.right) * 0.5,
+                        (m.next.top + m.next.bottom) * 0.5,
+                        &self.brush_a,
+                    );
                 }
 
                 let base_icon_sz = config.layout.icon_size.clamp(18.0, h - 10.0);
@@ -1049,27 +1290,23 @@ impl DockSurface {
                         hover_t * 0.85
                     };
                     if tile_alpha > 0.02 {
-                        if let Ok(pill_brush) = self.rt.CreateSolidColorBrush(
-                            &D2D1_COLOR_F {
-                                r: hover_col.r,
-                                g: hover_col.g,
-                                b: hover_col.b,
-                                a: hover_col.a * tile_alpha,
+                        self.brush_a.SetColor(&D2D1_COLOR_F {
+                            r: hover_col.r,
+                            g: hover_col.g,
+                            b: hover_col.b,
+                            a: hover_col.a * tile_alpha,
+                        });
+                        let tile = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: slot.rect.left + 1.0,
+                                top: slot.rect.top + 1.0,
+                                right: slot.rect.right - 1.0,
+                                bottom: slot.rect.bottom - 1.0,
                             },
-                            None,
-                        ) {
-                            let tile = D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F {
-                                    left: slot.rect.left + 1.0,
-                                    top: slot.rect.top + 1.0,
-                                    right: slot.rect.right - 1.0,
-                                    bottom: slot.rect.bottom - 1.0,
-                                },
-                                radiusX: 7.0,
-                                radiusY: 7.0,
-                            };
-                            self.rt.FillRoundedRectangle(&tile, &pill_brush);
-                        }
+                            radiusX: 7.0,
+                            radiusY: 7.0,
+                        };
+                        rt.FillRoundedRectangle(&tile, &self.brush_a);
                     }
 
                     let max_slot_icon = (slot.rect.right - slot.rect.left - 4.0).min(h - 10.0);
@@ -1083,7 +1320,7 @@ impl DockSurface {
                         bottom: cy + draw_sz * 0.5,
                     };
                     if let Some(Some(bitmap)) = resolved_icons.get(idx) {
-                        self.rt.DrawBitmap(
+                        rt.DrawBitmap(
                             bitmap,
                             Some(&icon_rect),
                             1.0,
@@ -1107,122 +1344,105 @@ impl DockSurface {
                         } else {
                             accent_col.a * 0.65
                         };
-                        if let Ok(dot_brush) = self.rt.CreateSolidColorBrush(
-                            &D2D1_COLOR_F {
-                                r: accent_col.r,
-                                g: accent_col.g,
-                                b: accent_col.b,
-                                a,
+                        self.brush_a.SetColor(&D2D1_COLOR_F {
+                            r: accent_col.r,
+                            g: accent_col.g,
+                            b: accent_col.b,
+                            a,
+                        });
+                        let dot = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: cx - pill_w * 0.5,
+                                top: dot_y - pill_h * 0.5,
+                                right: cx + pill_w * 0.5,
+                                bottom: dot_y + pill_h * 0.5,
                             },
-                            None,
-                        ) {
-                            let dot = D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F {
-                                    left: cx - pill_w * 0.5,
-                                    top: dot_y - pill_h * 0.5,
-                                    right: cx + pill_w * 0.5,
-                                    bottom: dot_y + pill_h * 0.5,
-                                },
-                                radiusX: 1.25,
-                                radiusY: 1.25,
-                            };
-                            self.rt.FillRoundedRectangle(&dot, &dot_brush);
-                        }
+                            radiusX: 1.25,
+                            radiusY: 1.25,
+                        };
+                        rt.FillRoundedRectangle(&dot, &self.brush_a);
                     }
                 }
 
                 if let Some(ur) = layout.usage_rect {
                     let is_on = active_panel == ActivePanel::Usage;
                     if hover_widget == HoverWidget::Usage || is_on {
-                        if let Some(sb) = hover_brush.as_ref().or(surf_brush.as_ref()) {
-                            let bg = D2D1_ROUNDED_RECT {
-                                rect: ur,
-                                radiusX: 7.0,
-                                radiusY: 7.0,
-                            };
-                            self.rt.FillRoundedRectangle(&bg, sb);
-                        }
+                        self.brush_a.SetColor(&to_d2d(hover_col));
+                        let bg = D2D1_ROUNDED_RECT {
+                            rect: ur,
+                            radiusX: 7.0,
+                            radiusY: 7.0,
+                        };
+                        rt.FillRoundedRectangle(&bg, &self.brush_a);
                     }
-                    if let (Some(ref tb), Some(ref ab)) = (&text_brush, &accent_brush) {
-                        let cx = (ur.left + ur.right) * 0.5;
-                        let cy = (ur.top + ur.bottom) * 0.5;
-                        draw_usage_icon(rt_base, cx, cy, if is_on { ab } else { tb }, ab);
-                    }
+                    let cx = (ur.left + ur.right) * 0.5;
+                    let cy = (ur.top + ur.bottom) * 0.5;
+                    self.brush_a
+                        .SetColor(&to_d2d(if is_on { accent_col } else { text_col }));
+                    self.brush_b.SetColor(&to_d2d(accent_col));
+                    draw_usage_icon(rt, cx, cy, &self.brush_a, &self.brush_b);
                 }
 
                 if let Some(tr) = layout.tray_rect {
                     let is_on = active_panel == ActivePanel::Tray;
                     if hover_widget == HoverWidget::Tray || is_on {
-                        if let Some(sb) = hover_brush.as_ref().or(surf_brush.as_ref()) {
-                            let bg = D2D1_ROUNDED_RECT {
-                                rect: tr,
-                                radiusX: 7.0,
-                                radiusY: 7.0,
-                            };
-                            self.rt.FillRoundedRectangle(&bg, sb);
-                        }
-                    }
-                    if let Some(ref tb) = text_brush {
-                        let cx = (tr.left + tr.right) * 0.5;
-                        let cy = (tr.top + tr.bottom) * 0.5;
-                        let b = if is_on {
-                            accent_brush.as_ref().unwrap_or(tb)
-                        } else {
-                            tb
+                        self.brush_a.SetColor(&to_d2d(hover_col));
+                        let bg = D2D1_ROUNDED_RECT {
+                            rect: tr,
+                            radiusX: 7.0,
+                            radiusY: 7.0,
                         };
-                        draw_chevron_up_icon(rt_base, cx, cy, &d2d.round_stroke, b, is_on);
+                        rt.FillRoundedRectangle(&bg, &self.brush_a);
                     }
+                    let cx = (tr.left + tr.right) * 0.5;
+                    let cy = (tr.top + tr.bottom) * 0.5;
+                    self.brush_a
+                        .SetColor(&to_d2d(if is_on { accent_col } else { text_col }));
+                    draw_chevron_up_icon(rt, cx, cy, &d2d.round_stroke, &self.brush_a, is_on);
                 }
 
                 if let Some(clock_rect) = layout.clock_rect {
                     let is_on = active_panel == ActivePanel::UnifiedCenter;
                     if hover_widget == HoverWidget::Clock || is_on {
-                        if let Some(sb) = hover_brush.as_ref().or(surf_brush.as_ref()) {
-                            let bg = D2D1_ROUNDED_RECT {
-                                rect: clock_rect,
-                                radiusX: 7.0,
-                                radiusY: 7.0,
-                            };
-                            self.rt.FillRoundedRectangle(&bg, sb);
-                        }
+                        self.brush_a.SetColor(&to_d2d(hover_col));
+                        let bg = D2D1_ROUNDED_RECT {
+                            rect: clock_rect,
+                            radiusX: 7.0,
+                            radiusY: 7.0,
+                        };
+                        rt.FillRoundedRectangle(&bg, &self.brush_a);
                     }
                     let time_str = Local::now().format("%I:%M %p").to_string();
                     let time_str = time_str.trim_start_matches('0').to_string();
                     let wide: Vec<u16> = time_str.encode_utf16().collect();
-                    if let Some(ref tb) = text_brush {
-                        let b = if is_on {
-                            accent_brush.as_ref().unwrap_or(tb)
-                        } else {
-                            tb
-                        };
-                        self.rt.DrawText(
-                            &wide,
-                            &d2d.clock_format,
-                            &clock_rect,
-                            b,
-                            D2D1_DRAW_TEXT_OPTIONS_NONE,
-                            DWRITE_MEASURING_MODE_NATURAL,
-                        );
-                    }
+                    self.brush_a
+                        .SetColor(&to_d2d(if is_on { accent_col } else { text_col }));
+                    rt.DrawText(
+                        &wide,
+                        &d2d.clock_format,
+                        &clock_rect,
+                        &self.brush_a,
+                        D2D1_DRAW_TEXT_OPTIONS_NONE,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
                     if unread_notifs > 0 {
-                        if let Some(ref ab) = accent_brush {
-                            self.rt.FillEllipse(
-                                &D2D1_ELLIPSE {
-                                    point: D2D_POINT_2F {
-                                        x: clock_rect.right - 3.5,
-                                        y: clock_rect.top + 5.5,
-                                    },
-                                    radiusX: 2.3,
-                                    radiusY: 2.3,
+                        self.brush_a.SetColor(&to_d2d(accent_col));
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F {
+                                    x: clock_rect.right - 3.5,
+                                    y: clock_rect.top + 5.5,
                                 },
-                                ab,
-                            );
-                        }
+                                radiusX: 2.3,
+                                radiusY: 2.3,
+                            },
+                            &self.brush_a,
+                        );
                     }
                 }
 
                 if pushed_layer {
-                    self.rt.PopLayer();
+                    rt.PopLayer();
                     if let Some(mut p) = layer_params_drop {
                         std::mem::ManuallyDrop::drop(&mut p.geometricMask);
                         std::mem::ManuallyDrop::drop(&mut p.opacityBrush);
@@ -1230,42 +1450,45 @@ impl DockSurface {
                 }
             }
 
-            self.rt.SetTransform(&Matrix3x2::identity());
+            rt.SetTransform(&Matrix3x2::identity());
 
             if t > 0.12 && config.appearance.border_width > 0.0 && border_col.a > 0.0 {
                 let ba = border_col.a * ((t - 0.12) / 0.55).clamp(0.0, 1.0);
-                if let Ok(border_brush) = self.rt.CreateSolidColorBrush(
-                    &D2D1_COLOR_F {
-                        r: border_col.r,
-                        g: border_col.g,
-                        b: border_col.b,
-                        a: ba,
+                self.brush_a.SetColor(&D2D1_COLOR_F {
+                    r: border_col.r,
+                    g: border_col.g,
+                    b: border_col.b,
+                    a: ba,
+                });
+                let inset = config.appearance.border_width * 0.5 + 0.5;
+                let border_rr = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: cur_rect_dip.left + inset,
+                        top: cur_rect_dip.top + inset,
+                        right: cur_rect_dip.right - inset,
+                        bottom: cur_rect_dip.bottom - inset,
                     },
+                    radiusX: (cur_rad - inset).max(0.0),
+                    radiusY: (cur_rad - inset).max(0.0),
+                };
+                rt.DrawRoundedRectangle(
+                    &border_rr,
+                    &self.brush_a,
+                    config.appearance.border_width,
                     None,
-                ) {
-                    let inset = config.appearance.border_width * 0.5 + 0.5;
-                    let border_rr = D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: cur_rect_dip.left + inset,
-                            top: cur_rect_dip.top + inset,
-                            right: cur_rect_dip.right - inset,
-                            bottom: cur_rect_dip.bottom - inset,
-                        },
-                        radiusX: (cur_rad - inset).max(0.0),
-                        radiusY: (cur_rad - inset).max(0.0),
-                    };
-                    self.rt.DrawRoundedRectangle(
-                        &border_rr,
-                        &border_brush,
-                        config.appearance.border_width,
-                        None,
-                    );
-                }
+                );
             }
 
-            let ok = self.rt.EndDraw(None, None).is_ok();
+            let ok = rt.EndDraw(None, None).is_ok();
             if ok {
-                self.dib.present(hwnd, canvas_x_px, canvas_y_px);
+                match &self.backend {
+                    DockBackend::Gpu(g) => {
+                        let _ = g.swap_chain.Present(0, DXGI_PRESENT(0));
+                    }
+                    DockBackend::Software(s) => {
+                        s.dib.present(hwnd, canvas_x_px, canvas_y_px);
+                    }
+                }
             }
             ok
         }

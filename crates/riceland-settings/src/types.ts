@@ -111,6 +111,8 @@ export interface WindowsTaskbarSettings {
 export interface MonitorSummary {
   device_name: string;
   is_primary: boolean;
+  left: number;
+  top: number;
   width: number;
   height: number;
   dpi: number;

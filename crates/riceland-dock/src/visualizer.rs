@@ -21,6 +21,8 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
 
+use crate::dock_window::{post_to_controller, WM_APP_VIZ_WAKE};
+
 pub const NUM_BARS: usize = 32;
 const FFT_N: usize = 512;
 
@@ -130,6 +132,7 @@ pub fn start_visualizer_thread(shared: Arc<Mutex<SpectrumState>>, enabled: Arc<A
             }
 
             let mut local = SpectrumState::default();
+            let mut was_active = false;
             let mut silent_ticks: u32 = 0;
             let mut agc_env: f32 = 0.08;
             let mut re = [0.0f32; FFT_N];
@@ -309,6 +312,10 @@ pub fn start_visualizer_thread(shared: Arc<Mutex<SpectrumState>>, enabled: Arc<A
                 if let Ok(mut g) = shared.lock() {
                     *g = local.clone();
                 }
+                if local.active && !was_active {
+                    post_to_controller(WM_APP_VIZ_WAKE);
+                }
+                was_active = local.active;
 
                 if local.active || got_audio {
                     std::thread::sleep(Duration::from_millis(20));
@@ -449,7 +456,15 @@ impl CachedLayeredDib {
         unsafe { std::slice::from_raw_parts_mut(self.bits, len) }
     }
 
+    pub fn release(&mut self) {
+        self.destroy();
+    }
+
     pub fn present(&self, hwnd: HWND, x_px: i32, y_px: i32) {
+        self.present_alpha(hwnd, x_px, y_px, 255);
+    }
+
+    pub fn present_alpha(&self, hwnd: HWND, x_px: i32, y_px: i32, alpha: u8) {
         if self.bits.is_null() {
             return;
         }
@@ -464,7 +479,7 @@ impl CachedLayeredDib {
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
                 BlendFlags: 0,
-                SourceConstantAlpha: 255,
+                SourceConstantAlpha: alpha,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
             let _ = UpdateLayeredWindow(

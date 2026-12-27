@@ -14,7 +14,9 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
+use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -26,20 +28,21 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallNextHookEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-    DestroyWindow, FindWindowW, GetCursorPos, GetWindowRect, IsIconic, IsWindowVisible, KillTimer,
-    LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetTimer,
-    SetWindowPos, SetWindowsHookExW, ShowWindow, TrackPopupMenu, UnhookWindowsHookEx, CS_HREDRAW,
-    CS_VREDRAW, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE,
-    EVENT_OBJECT_NAMECHANGE, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
-    EVENT_SYSTEM_MINIMIZESTART, HHOOK, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW,
-    KBDLLHOOKSTRUCT, LLKHF_INJECTED, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOWNORMAL, TPM_BOTTOMALIGN,
-    TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WA_INACTIVE, WH_KEYBOARD_LL,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE,
-    WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
-    WM_PAINT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    DestroyWindow, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsIconic,
+    IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow,
+    TrackPopupMenu, UnhookWindowsHookEx, CS_HREDRAW, CS_VREDRAW, EVENT_OBJECT_CREATE,
+    EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW,
+    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GWL_EXSTYLE,
+    HHOOK, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
+    MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
+    SW_RESTORE, SW_SHOWNORMAL, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, WA_INACTIVE, WH_KEYBOARD_LL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY,
+    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETTINGCHANGE,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::control_center::{
@@ -66,8 +69,8 @@ use crate::start_menu::{
     StartAppEntry,
 };
 use crate::taskbar::{
-    expand_work_areas_to_fullscreen, hide_native_taskbars, restore_native_taskbars,
-    restore_work_areas,
+    any_native_taskbar_visible, expand_work_areas_to_fullscreen, hide_native_taskbars,
+    hide_single_taskbar_hwnd, is_native_taskbar_hwnd, restore_native_taskbars, restore_work_areas,
 };
 use crate::tray::{
     show_tray_context_menu, TrayManager, IDM_OPEN_CONFIG_DIR, IDM_QUIT, IDM_RELOAD, IDM_RESTART,
@@ -83,6 +86,7 @@ use crate::usage::{start_usage_poller, ToolUsage};
 use crate::visualizer::{
     present_psp_bars_layered, start_visualizer_thread, CachedLayeredDib, SpectrumState,
 };
+use crate::volume_hud::VolumeHudSurface;
 use crate::window_preview::{PreviewHit, WindowPreviewSurface};
 use crate::windows_tracker::{
     activate_or_toggle_item, build_dock_items_for_monitor, close_item_windows,
@@ -95,6 +99,8 @@ pub const WM_APP_WIN_SETTINGS_CHANGED: u32 = WM_APP + 21;
 pub const WM_APP_WIN_EVENT: u32 = WM_APP + 22;
 pub const WM_APP_WIDGETS_UPDATED: u32 = WM_APP + 23;
 pub const WM_APP_TOGGLE_START_MENU: u32 = WM_APP + 24;
+pub const WM_APP_VIZ_WAKE: u32 = WM_APP + 25;
+pub const WM_APP_TRIM_RAM: u32 = WM_APP + 26;
 
 const HOTKEY_TOGGLE_DOCK: i32 = 1;
 const HOTKEY_START_MENU: i32 = 2;
@@ -130,6 +136,25 @@ const START_CTX_PIN_DOCK: u32 = 4003;
 static WIN_KEY_REPLACE_ENABLED: AtomicBool = AtomicBool::new(true);
 static WIN_KEY_DOWN: AtomicBool = AtomicBool::new(false);
 static WIN_KEY_USED_COMBO: AtomicBool = AtomicBool::new(false);
+static HIDE_NATIVE_TASKBAR_ACTIVE: AtomicBool = AtomicBool::new(true);
+
+struct VolumeHudPopup {
+    hwnd: HWND,
+    surface: Option<VolumeHudSurface>,
+    visible: bool,
+    owner_dock_key: Option<isize>,
+    target_level: f32,
+    display_level: f32,
+    muted: bool,
+    opacity: f32,
+    hide_deadline: Option<Instant>,
+    x_px: i32,
+    y_px: i32,
+    w_px: i32,
+    h_px: i32,
+    dpi: u32,
+    scale: f32,
+}
 
 struct UsagePopover {
     hwnd: HWND,
@@ -250,6 +275,7 @@ pub(crate) struct DockInstance {
     canvas_h_px: i32,
     visible_client_rect: RECT,
     visible_on_screen: bool,
+    click_through: bool,
     is_expanded: bool,
     expand_progress: f32,
     has_fullscreen_app: bool,
@@ -273,6 +299,7 @@ pub struct AppState {
     media_card: Option<MediaCardPopup>,
     window_preview: Option<WindowPreviewPopup>,
     visualizer: Option<VisualizerOverlay>,
+    volume_hud: Option<VolumeHudPopup>,
     start_apps: Arc<Mutex<Vec<StartAppEntry>>>,
     system_status: Arc<Mutex<SystemControlStatus>>,
     viz_state: Arc<Mutex<SpectrumState>>,
@@ -284,6 +311,7 @@ pub struct AppState {
     pub event_hooks: Vec<HWINEVENTHOOK>,
     pub anim_running: bool,
     pub last_anim_tick: Instant,
+    pub last_cursor_pos: POINT,
     pub self_save_until: Option<Instant>,
     pub menu_open: bool,
     pub media_state: Arc<Mutex<MediaState>>,
@@ -349,6 +377,7 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
         unsafe {
             windows::Win32::System::Com::CoUninitialize();
         }
+        post_to_controller(WM_APP_TRIM_RAM);
     });
     refresh_system_status_async(system_status.clone());
 
@@ -370,6 +399,7 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             (w!("RicelandMediaCardClass"), media_card_wndproc),
             (w!("RicelandWindowPreviewClass"), window_preview_wndproc),
             (w!("RicelandVisualizerClass"), popover_wndproc),
+            (w!("RicelandVolumeHudClass"), volume_hud_wndproc),
         ] {
             let cls = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -418,7 +448,7 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
         .ok()
         .map(|hwnd| UsagePopover {
             hwnd,
-            surface: UsagePopoverSurface::new(&d2d, hwnd, 380, 146, 96).ok(),
+            surface: None,
             visible: false,
             owner_dock_key: None,
             last_w_px: 0,
@@ -442,7 +472,7 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
         .ok()
         .map(|hwnd| TrayPopover {
             hwnd,
-            surface: TrayPopoverSurface::new(&d2d, hwnd, 190, 140, 96).ok(),
+            surface: None,
             visible: false,
             owner_dock_key: None,
             items: Vec::new(),
@@ -472,7 +502,7 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
         .ok()
         .map(|hwnd| StartMenuPopup {
             hwnd,
-            surface: StartMenuSurface::new(&d2d, hwnd, 440, 416, 96).ok(),
+            surface: None,
             visible: false,
             owner_dock_key: None,
             query: String::new(),
@@ -504,14 +534,7 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
         .ok()
         .map(|hwnd| UnifiedCenterPopup {
             hwnd,
-            surface: UnifiedCenterSurface::new(
-                &d2d,
-                hwnd,
-                init_unified_layout.width_dip.round() as u32,
-                init_unified_layout.height_dip.round() as u32,
-                96,
-            )
-            .ok(),
+            surface: None,
             visible: false,
             owner_dock_key: None,
             audio: AudioState::default(),
@@ -548,7 +571,7 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
         .ok()
         .map(|hwnd| MediaCardPopup {
             hwnd,
-            surface: MediaCardSurface::new(&d2d, hwnd, 316, 178, 96).ok(),
+            surface: None,
             visible: false,
             owner_dock_key: None,
             dragging_seek: false,
@@ -575,7 +598,7 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
         .ok()
         .map(|hwnd| WindowPreviewPopup {
             hwnd,
-            surface: WindowPreviewSurface::new(&d2d, hwnd, 224, 168, 96).ok(),
+            surface: None,
             visible: false,
             owner_dock_key: None,
             item_key: String::new(),
@@ -612,6 +635,39 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             dib: CachedLayeredDib::default(),
         });
 
+        let volume_hud = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("RicelandVolumeHudClass"),
+            w!("Riceland Volume"),
+            WS_POPUP,
+            0,
+            0,
+            228,
+            38,
+            None,
+            None,
+            hinstance,
+            None,
+        )
+        .ok()
+        .map(|hwnd| VolumeHudPopup {
+            hwnd,
+            surface: None,
+            visible: false,
+            owner_dock_key: None,
+            target_level: 0.5,
+            display_level: 0.5,
+            muted: false,
+            opacity: 0.0,
+            hide_deadline: None,
+            x_px: 0,
+            y_px: 0,
+            w_px: 228,
+            h_px: 38,
+            dpi: 96,
+            scale: 1.0,
+        });
+
         let tray = TrayManager::new(controller_hwnd);
 
         let mut hooks = Vec::new();
@@ -619,6 +675,7 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
             (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
             (EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY),
+            (EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW),
             (EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE),
             (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
         ] {
@@ -655,6 +712,7 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             media_card,
             window_preview,
             visualizer,
+            volume_hud,
             start_apps,
             system_status,
             viz_state: viz_state.clone(),
@@ -666,6 +724,10 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             event_hooks: hooks,
             anim_running: false,
             last_anim_tick: Instant::now(),
+            last_cursor_pos: POINT {
+                x: -99999,
+                y: -99999,
+            },
             self_save_until: None,
             menu_open: false,
             media_state: media_state.clone(),
@@ -771,16 +833,33 @@ unsafe extern "system" fn low_level_keyboard_proc(
 
 unsafe extern "system" fn win_event_callback(
     _hook: HWINEVENTHOOK,
-    _event: u32,
-    _hwnd: HWND,
+    event: u32,
+    hwnd: HWND,
     id_object: i32,
     id_child: i32,
     _thread: u32,
     _time: u32,
 ) {
-    if id_object == 0 && id_child == 0 {
-        post_to_controller(WM_APP_WIN_EVENT);
+    if id_object != 0 || id_child != 0 || hwnd.0.is_null() {
+        return;
     }
+    if event == EVENT_OBJECT_SHOW
+        && HIDE_NATIVE_TASKBAR_ACTIVE.load(Ordering::Relaxed)
+        && is_native_taskbar_hwnd(hwnd)
+    {
+        hide_single_taskbar_hwnd(hwnd);
+        return;
+    }
+    if event == EVENT_OBJECT_LOCATIONCHANGE {
+        if hwnd != GetForegroundWindow() {
+            return;
+        }
+    } else if (event == EVENT_OBJECT_NAMECHANGE || event == EVENT_OBJECT_SHOW)
+        && !IsWindowVisible(hwnd).as_bool()
+    {
+        return;
+    }
+    post_to_controller(WM_APP_WIN_EVENT);
 }
 
 impl AppState {
@@ -901,6 +980,7 @@ impl AppState {
                 if let Some(surf) = wp.surface.as_mut() {
                     surf.clear_thumbnails();
                 }
+                wp.surface = None;
                 unsafe {
                     let _ = ShowWindow(wp.hwnd, SW_HIDE);
                 }
@@ -909,7 +989,8 @@ impl AppState {
     }
 
     fn update_window_preview(&mut self, dock_key: isize) {
-        if self.any_popover_visible() || self.menu_open {
+        let vol_open = self.volume_hud.as_ref().is_some_and(|v| v.visible);
+        if self.any_popover_visible() || self.menu_open || vol_open {
             self.hide_window_preview();
             return;
         }
@@ -1046,6 +1127,7 @@ impl AppState {
                 mc.visible = false;
                 mc.dragging_seek = false;
                 mc.hover = MediaCardHover::None;
+                mc.surface = None;
                 unsafe {
                     let _ = ShowWindow(mc.hwnd, SW_HIDE);
                 }
@@ -1155,10 +1237,94 @@ impl AppState {
         }
     }
 
+    fn hide_volume_hud(&mut self) {
+        if let Some(vh) = self.volume_hud.as_mut() {
+            vh.hide_deadline = None;
+            vh.opacity = 0.0;
+            vh.owner_dock_key = None;
+            vh.surface = None;
+            if vh.visible {
+                vh.visible = false;
+                unsafe {
+                    let _ = ShowWindow(vh.hwnd, SW_HIDE);
+                }
+            }
+        }
+    }
+
+    fn show_volume_hud(&mut self, dock_key: isize, audio: AudioState) {
+        let Some(dock) = self.docks.get(&dock_key) else {
+            return;
+        };
+        let mon = dock.monitor.clone();
+        let scale = mon.scale;
+        let w_px = (VolumeHudSurface::W_DIP * scale).round() as i32;
+        let h_px = (VolumeHudSurface::H_DIP * scale).round() as i32;
+        let dock_cx_px = dock.last_x_px + dock.last_w_px / 2;
+        let x_px = (dock_cx_px - w_px / 2).clamp(
+            mon.rect.left + 8,
+            (mon.rect.right - w_px - 8).max(mon.rect.left),
+        );
+        let gap_px = (10.0 * scale).round() as i32;
+        let y_px = (dock.last_y_px - h_px - gap_px).max(mon.rect.top + 8);
+
+        self.hide_visualizer();
+        self.hide_window_preview();
+
+        if let Some(vh) = self.volume_hud.as_mut() {
+            if !vh.visible {
+                vh.display_level = audio.volume;
+                vh.opacity = 0.08;
+                unsafe {
+                    let _ = SetWindowPos(
+                        vh.hwnd,
+                        HWND_TOPMOST,
+                        x_px,
+                        y_px,
+                        w_px,
+                        h_px,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                }
+            }
+            vh.owner_dock_key = Some(dock_key);
+            vh.target_level = audio.volume;
+            vh.muted = audio.muted;
+            vh.x_px = x_px;
+            vh.y_px = y_px;
+            vh.w_px = w_px;
+            vh.h_px = h_px;
+            vh.dpi = mon.dpi;
+            vh.scale = scale;
+            vh.visible = true;
+            vh.hide_deadline = Some(Instant::now() + Duration::from_millis(1400));
+            if vh.surface.is_none() {
+                vh.surface = VolumeHudSurface::new(&self.d2d, mon.dpi).ok();
+            }
+            if let Some(surf) = vh.surface.as_mut() {
+                let _ = surf.render_layered(
+                    vh.hwnd,
+                    vh.x_px,
+                    vh.y_px,
+                    vh.w_px,
+                    vh.h_px,
+                    vh.dpi,
+                    vh.opacity,
+                    vh.display_level,
+                    vh.muted,
+                    &self.d2d,
+                    &self.config,
+                );
+            }
+        }
+        self.ensure_anim_timer();
+    }
+
     fn hide_usage_popover(&mut self) {
         let prev = self.usage_popover.as_mut().and_then(|pop| {
             if pop.visible {
                 pop.visible = false;
+                pop.surface = None;
                 unsafe {
                     let _ = ShowWindow(pop.hwnd, SW_HIDE);
                 }
@@ -1177,6 +1343,7 @@ impl AppState {
             if p.visible {
                 p.visible = false;
                 p.hover_index = None;
+                p.surface = None;
                 unsafe {
                     let _ = ShowWindow(p.hwnd, SW_HIDE);
                 }
@@ -1199,6 +1366,7 @@ impl AppState {
                 sm.selected_index = 0;
                 sm.confirm_power = None;
                 sm.hover_power = None;
+                sm.surface = None;
                 unsafe {
                     let _ = ShowWindow(sm.hwnd, SW_HIDE);
                 }
@@ -1225,6 +1393,7 @@ impl AppState {
                 uc.pressed_tile = None;
                 uc.scroll_offset = 0;
                 uc.month_offset = 0;
+                uc.surface = None;
                 unsafe {
                     let _ = ShowWindow(uc.hwnd, SW_HIDE);
                 }
@@ -1816,6 +1985,26 @@ impl AppState {
                     let _ = ShowWindow(v.hwnd, SW_HIDE);
                 }
             }
+            v.dib.release();
+        }
+    }
+
+    fn start_viz_timer_if_needed(&mut self) {
+        let want = self.config.enabled && self.config.layout.show_visualizer;
+        if want && !self.viz_timer_running {
+            self.viz_timer_running = true;
+            unsafe {
+                let _ = SetTimer(self.controller_hwnd, TIMER_VIZ, 20, None);
+            }
+        }
+    }
+
+    fn stop_viz_timer(&mut self) {
+        if self.viz_timer_running {
+            self.viz_timer_running = false;
+            unsafe {
+                let _ = KillTimer(self.controller_hwnd, TIMER_VIZ);
+            }
         }
     }
 
@@ -1824,23 +2013,23 @@ impl AppState {
             self.config.enabled && self.config.start_menu.replace_win_key,
             Ordering::Relaxed,
         );
+        HIDE_NATIVE_TASKBAR_ACTIVE.store(
+            self.config.enabled && self.config.hide_native_taskbar,
+            Ordering::Relaxed,
+        );
         self.auto_update_enabled
             .store(self.config.auto_update, Ordering::Relaxed);
         let want = self.config.enabled && self.config.layout.show_visualizer;
         self.viz_enabled.store(want, Ordering::Relaxed);
-        if want && !self.viz_timer_running {
-            self.viz_timer_running = true;
-            unsafe {
-                let _ = SetTimer(self.controller_hwnd, TIMER_VIZ, 20, None);
+        if want {
+            let active = self.viz_state.lock().map(|g| g.active).unwrap_or(false);
+            if active {
+                self.start_viz_timer_if_needed();
             }
-        } else if !want {
-            if self.viz_timer_running {
-                self.viz_timer_running = false;
-                unsafe {
-                    let _ = KillTimer(self.controller_hwnd, TIMER_VIZ);
-                }
-            }
+        } else {
+            self.stop_viz_timer();
             self.hide_visualizer();
+            self.hide_window_preview();
         }
     }
 
@@ -1850,18 +2039,26 @@ impl AppState {
             .as_ref()
             .map(|p| p.visible)
             .unwrap_or(false);
+        let volume_open = self.volume_hud.as_ref().map(|v| v.visible).unwrap_or(false);
         if !self.config.enabled
             || !self.config.layout.show_visualizer
             || self.any_popover_visible()
             || preview_open
+            || volume_open
             || self.menu_open
         {
             self.hide_visualizer();
+            self.hide_window_preview();
+            if !self.config.enabled || !self.config.layout.show_visualizer {
+                self.stop_viz_timer();
+            }
             return;
         }
         let spec = self.viz_state.lock().map(|g| g.clone()).unwrap_or_default();
         if !spec.active {
             self.hide_visualizer();
+            self.hide_window_preview();
+            self.stop_viz_timer();
             return;
         }
 
@@ -1891,6 +2088,7 @@ impl AppState {
 
         let Some((dx, dy, dw, scale, exp)) = target else {
             self.hide_visualizer();
+            self.hide_window_preview();
             return;
         };
 
@@ -1996,9 +2194,20 @@ impl AppState {
                 continue;
             }
 
+            let use_gpu = self.d2d.has_gpu_dcomp();
+            let init_passthrough = use_gpu && self.config.layout.hover_expand;
+            let mut ex_style = if use_gpu {
+                WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+            } else {
+                WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+            };
+            if init_passthrough {
+                ex_style |= WS_EX_TRANSPARENT;
+            }
+
             let hwnd = unsafe {
                 CreateWindowExW(
-                    WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                    ex_style,
                     w!("RicelandDockWindowClass"),
                     w!("RicelandDock"),
                     WS_POPUP,
@@ -2016,7 +2225,7 @@ impl AppState {
 
             let max_w_dip = ((mon.width() as f32 / mon.scale) - 24.0).max(200.0);
             let layout = compute_dock_layout(&self.config, &[], &media, &usage, max_w_dip);
-            let surface = DockSurface::new(&self.d2d, mon.dpi).ok();
+            let surface = DockSurface::new_for_hwnd(&self.d2d, hwnd, 200, 64, mon.dpi).ok();
             let stable_order = saved_orders.remove(&mon.device_name).unwrap_or_default();
 
             self.docks.insert(
@@ -2042,6 +2251,7 @@ impl AppState {
                     canvas_h_px: 0,
                     visible_client_rect: RECT::default(),
                     visible_on_screen: false,
+                    click_through: init_passthrough,
                     is_expanded: !self.config.layout.hover_expand,
                     expand_progress: if self.config.layout.hover_expand {
                         0.0
@@ -2066,6 +2276,7 @@ impl AppState {
         let keys: Vec<isize> = self.docks.keys().copied().collect();
 
         for key in keys {
+            let mut need_redraw = force_backdrop;
             if let Some(dock) = self.docks.get_mut(&key) {
                 let (items, _has_max) = build_dock_items_for_monitor(
                     &self.config,
@@ -2080,8 +2291,26 @@ impl AppState {
                     dock.monitor.hmonitor,
                     dock.monitor.rect,
                 );
+                let next_fs_hidden = has_fs && self.config.layout.hide_dock_in_fullscreen;
+
+                if !need_redraw {
+                    let same_items = dock.items.len() == items.len()
+                        && dock.items.iter().zip(items.iter()).all(|(a, b)| {
+                            a.key == b.key
+                                && a.is_focused == b.is_focused
+                                && a.is_pinned == b.is_pinned
+                                && a.windows.len() == b.windows.len()
+                        });
+                    if !same_items
+                        || dock.has_fullscreen_app != has_fs
+                        || dock.is_fullscreen_hidden != next_fs_hidden
+                    {
+                        need_redraw = true;
+                    }
+                }
+
                 dock.has_fullscreen_app = has_fs;
-                dock.is_fullscreen_hidden = has_fs && self.config.layout.hide_dock_in_fullscreen;
+                dock.is_fullscreen_hidden = next_fs_hidden;
 
                 if dock.hover_amounts.len() != items.len() {
                     dock.hover_amounts = vec![0.0; items.len()];
@@ -2091,15 +2320,23 @@ impl AppState {
 
                 let max_w_dip =
                     ((dock.monitor.width() as f32 / dock.monitor.scale) - 24.0).max(200.0);
-                dock.layout =
+                let next_layout =
                     compute_dock_layout(&self.config, &dock.items, &media, &usage, max_w_dip);
+                if (next_layout.width_dip - dock.layout.width_dip).abs() > 0.5
+                    || next_layout.media.is_some() != dock.layout.media.is_some()
+                {
+                    need_redraw = true;
+                }
+                dock.layout = next_layout;
 
                 if !self.config.layout.hover_expand {
                     dock.is_expanded = true;
                     dock.expand_progress = 1.0;
                 }
             }
-            self.position_and_render_dock(key, force_backdrop, &media);
+            if need_redraw {
+                self.position_and_render_dock(key, force_backdrop, &media);
+            }
         }
         self.redraw_unified_center();
         self.redraw_media_card();
@@ -2176,6 +2413,10 @@ impl AppState {
             right: vis_l + vis_w,
             bottom: vis_t + vis_h,
         };
+        let canvas_changed = dock.canvas_x_px != canvas_x_px
+            || dock.canvas_y_px != canvas_y_px
+            || dock.canvas_w_px != canvas_w_px
+            || dock.canvas_h_px != canvas_h_px;
         dock.canvas_x_px = canvas_x_px;
         dock.canvas_y_px = canvas_y_px;
         dock.canvas_w_px = canvas_w_px;
@@ -2185,7 +2426,7 @@ impl AppState {
         dock.last_w_px = vis_w;
         dock.last_h_px = vis_h;
 
-        if !dock.visible_on_screen || force_show {
+        if !dock.visible_on_screen || force_show || canvas_changed {
             dock.visible_on_screen = true;
             unsafe {
                 let _ = SetWindowPos(
@@ -2201,7 +2442,14 @@ impl AppState {
         }
 
         if dock.surface.is_none() {
-            dock.surface = DockSurface::new(&self.d2d, dock.monitor.dpi).ok();
+            dock.surface = DockSurface::new_for_hwnd(
+                &self.d2d,
+                dock.hwnd,
+                canvas_w_px.max(2) as u32,
+                canvas_h_px.max(2) as u32,
+                dock.monitor.dpi,
+            )
+            .ok();
         }
         if let Some(surface) = dock.surface.as_mut() {
             let ok = surface.render_morph_layered(
@@ -2279,7 +2527,33 @@ impl AppState {
                 return true;
             }
         }
+        if let Some(p) = self.volume_hud.as_ref() {
+            if p.visible && Self::cursor_in_hwnd_padded(p.hwnd, cursor, 10) {
+                return true;
+            }
+        }
         false
+    }
+
+    fn set_dock_click_through(dock: &mut DockInstance, want_passthrough: bool) {
+        if dock.click_through == want_passthrough {
+            return;
+        }
+        if !dock.surface.as_ref().is_some_and(|s| s.is_gpu()) {
+            dock.click_through = false;
+            return;
+        }
+        unsafe {
+            let cur = GetWindowLongPtrW(dock.hwnd, GWL_EXSTYLE);
+            let flag = WS_EX_TRANSPARENT.0 as isize;
+            let next = if want_passthrough {
+                cur | flag
+            } else {
+                cur & !flag
+            };
+            SetWindowLongPtrW(dock.hwnd, GWL_EXSTYLE, next);
+        }
+        dock.click_through = want_passthrough;
     }
 
     fn check_hover_expand(&mut self) {
@@ -2291,6 +2565,19 @@ impl AppState {
             if GetCursorPos(&mut cursor).is_err() {
                 return;
             }
+        }
+
+        let cursor_moved = cursor.x != self.last_cursor_pos.x || cursor.y != self.last_cursor_pos.y;
+        self.last_cursor_pos = cursor;
+
+        let any_expanded = self.docks.values().any(|d| d.is_expanded);
+        let preview_visible = self
+            .window_preview
+            .as_ref()
+            .map(|p| p.visible)
+            .unwrap_or(false);
+        if !cursor_moved && !any_expanded && !preview_visible {
+            return;
         }
 
         let now = Instant::now();
@@ -2323,6 +2610,13 @@ impl AppState {
         }
 
         if !self.config.layout.hover_expand {
+            for dock in self.docks.values_mut() {
+                let in_vis = cursor.x >= dock.last_x_px
+                    && cursor.x <= dock.last_x_px + dock.last_w_px
+                    && cursor.y >= dock.last_y_px
+                    && cursor.y <= dock.last_y_px + dock.last_h_px;
+                Self::set_dock_click_through(dock, !in_vis);
+            }
             return;
         }
 
@@ -2383,6 +2677,14 @@ impl AppState {
                         }
                     }
                 }
+
+                let in_vis = dock.is_expanded
+                    && on_monitor
+                    && cursor.x >= dock.last_x_px
+                    && cursor.x <= dock.last_x_px + dock.last_w_px
+                    && cursor.y >= dock.last_y_px
+                    && cursor.y <= dock.last_y_px + dock.last_h_px;
+                Self::set_dock_click_through(dock, !in_vis);
             }
         }
 
@@ -2398,12 +2700,8 @@ impl AppState {
         if !self.config.enabled || !self.config.hide_native_taskbar {
             return;
         }
-        unsafe {
-            if let Ok(primary) = FindWindowW(w!("Shell_TrayWnd"), None) {
-                if !primary.0.is_null() && IsWindowVisible(primary).as_bool() {
-                    hide_native_taskbars();
-                }
-            }
+        if any_native_taskbar_visible() {
+            hide_native_taskbars();
         }
     }
 
@@ -2412,6 +2710,7 @@ impl AppState {
             self.anim_running = true;
             self.last_anim_tick = Instant::now();
             unsafe {
+                let _ = timeBeginPeriod(1);
                 let _ = SetTimer(self.controller_hwnd, TIMER_ANIM, 8, None);
             }
         }
@@ -2480,10 +2779,63 @@ impl AppState {
             }
         }
 
+        let mut hide_vol = false;
+        if let Some(vh) = self.volume_hud.as_mut() {
+            if vh.visible {
+                let mut vol_dirty = false;
+                let lv_alpha = 1.0 - (-28.0 * dt).exp();
+                let lv_diff = vh.target_level - vh.display_level;
+                if lv_diff.abs() > 0.002 {
+                    vh.display_level += lv_diff * lv_alpha;
+                    vol_dirty = true;
+                } else if (vh.display_level - vh.target_level).abs() > 0.0 {
+                    vh.display_level = vh.target_level;
+                    vol_dirty = true;
+                }
+
+                let expired = vh.hide_deadline.is_some_and(|dl| now >= dl);
+                if expired {
+                    vh.opacity = (vh.opacity - dt * 6.5).max(0.0);
+                    vol_dirty = true;
+                    if vh.opacity <= 0.01 {
+                        hide_vol = true;
+                    }
+                } else if vh.opacity < 0.999 {
+                    vh.opacity = (vh.opacity + dt * 11.0).min(1.0);
+                    vol_dirty = true;
+                }
+
+                if !hide_vol {
+                    any_active = true;
+                    if vol_dirty {
+                        if let Some(surf) = vh.surface.as_mut() {
+                            let _ = surf.render_layered(
+                                vh.hwnd,
+                                vh.x_px,
+                                vh.y_px,
+                                vh.w_px,
+                                vh.h_px,
+                                vh.dpi,
+                                vh.opacity,
+                                vh.display_level,
+                                vh.muted,
+                                &self.d2d,
+                                &self.config,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        if hide_vol {
+            self.hide_volume_hud();
+        }
+
         if !any_active && self.anim_running {
             self.anim_running = false;
             unsafe {
                 let _ = KillTimer(self.controller_hwnd, TIMER_ANIM);
+                let _ = timeEndPeriod(1);
             }
         }
     }
@@ -2548,6 +2900,103 @@ fn open_config_folder() {
             PCWSTR::null(),
             SW_SHOWNORMAL,
         );
+    }
+}
+
+unsafe extern "system" fn volume_hud_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let _ = BeginPaint(hwnd, &mut ps);
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) as i16) as i32;
+            let step = if delta > 0 { 0.04 } else { -0.04 };
+            let mut next_audio = adjust_volume_delta(step);
+            if delta > 0 && next_audio.muted {
+                next_audio = toggle_mute();
+            }
+            APP_STATE.with(|s| {
+                if let Ok(mut b) = s.try_borrow_mut() {
+                    if let Some(st) = b.as_mut() {
+                        if let Some(uc) = st.unified_center.as_mut() {
+                            uc.audio = next_audio.clone();
+                        }
+                        st.redraw_unified_center();
+                        if let Some(k) = st
+                            .volume_hud
+                            .as_ref()
+                            .and_then(|vh| vh.owner_dock_key)
+                            .or_else(|| st.dock_key_for_cursor())
+                        {
+                            st.show_volume_hud(k, next_audio);
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let x_px = (lparam.0 & 0xFFFF) as i16 as f32;
+            let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            let hit = APP_STATE.with(|s| {
+                s.try_borrow()
+                    .ok()
+                    .and_then(|b| {
+                        b.as_ref().and_then(|st| {
+                            st.volume_hud.as_ref().map(|vh| {
+                                let xd = x_px / vh.scale.max(0.5);
+                                let yd = y_px / vh.scale.max(0.5);
+                                let track = VolumeHudSurface::bar_track_rect();
+                                if rect_contains(&VolumeHudSurface::speaker_hit_rect(), xd, yd) {
+                                    (1u8, 0.0f32)
+                                } else if xd >= track.left - 4.0 && xd <= track.right + 4.0 {
+                                    let lv = ((xd - track.left) / (track.right - track.left))
+                                        .clamp(0.0, 1.0);
+                                    (2u8, lv)
+                                } else {
+                                    (0u8, 0.0f32)
+                                }
+                            })
+                        })
+                    })
+                    .unwrap_or((0, 0.0))
+            });
+            if hit.0 != 0 {
+                let next_audio = if hit.0 == 1 {
+                    toggle_mute()
+                } else {
+                    set_master_volume(hit.1)
+                };
+                APP_STATE.with(|s| {
+                    if let Ok(mut b) = s.try_borrow_mut() {
+                        if let Some(st) = b.as_mut() {
+                            if let Some(uc) = st.unified_center.as_mut() {
+                                uc.audio = next_audio.clone();
+                            }
+                            st.redraw_unified_center();
+                            if let Some(k) = st
+                                .volume_hud
+                                .as_ref()
+                                .and_then(|vh| vh.owner_dock_key)
+                                .or_else(|| st.dock_key_for_cursor())
+                            {
+                                st.show_volume_hud(k, next_audio);
+                            }
+                        }
+                    }
+                });
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
 
@@ -4005,6 +4454,20 @@ unsafe extern "system" fn controller_wndproc(
             });
             LRESULT(0)
         }
+        WM_APP_VIZ_WAKE => {
+            APP_STATE.with(|s| {
+                if let Ok(mut b) = s.try_borrow_mut() {
+                    if let Some(st) = b.as_mut() {
+                        st.start_viz_timer_if_needed();
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_APP_TRIM_RAM => {
+            let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+            LRESULT(0)
+        }
         WM_TIMER => {
             match wparam.0 {
                 TIMER_DEBOUNCE_REFRESH => {
@@ -4140,6 +4603,12 @@ unsafe extern "system" fn controller_wndproc(
                         if let Some(v) = st.visualizer.take() {
                             st.viz_enabled.store(false, Ordering::Relaxed);
                             let _ = DestroyWindow(v.hwnd);
+                        }
+                        if let Some(vh) = st.volume_hud.take() {
+                            let _ = DestroyWindow(vh.hwnd);
+                        }
+                        if st.anim_running {
+                            let _ = timeEndPeriod(1);
                         }
                         st.destroy_all_docks();
                         st.tray = None;
@@ -4318,28 +4787,29 @@ unsafe extern "system" fn dock_wndproc(
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam.0 >> 16) as i16) as i32;
-            let on_clock = APP_STATE.with(|s| {
+            let expanded = APP_STATE.with(|s| {
                 s.try_borrow()
                     .ok()
                     .and_then(|b| {
-                        b.as_ref().and_then(|st| {
-                            st.docks
-                                .get(&key)
-                                .map(|d| d.hover_widget == HoverWidget::Clock)
-                        })
+                        b.as_ref()
+                            .and_then(|st| st.docks.get(&key).map(|d| d.is_expanded))
                     })
                     .unwrap_or(false)
             });
-            if on_clock {
+            if expanded {
                 let step = if delta > 0 { 0.04 } else { -0.04 };
-                let next_audio = adjust_volume_delta(step);
+                let mut next_audio = adjust_volume_delta(step);
+                if delta > 0 && next_audio.muted {
+                    next_audio = toggle_mute();
+                }
                 APP_STATE.with(|s| {
                     if let Ok(mut b) = s.try_borrow_mut() {
                         if let Some(st) = b.as_mut() {
                             if let Some(uc) = st.unified_center.as_mut() {
-                                uc.audio = next_audio;
+                                uc.audio = next_audio.clone();
                             }
                             st.redraw_unified_center();
+                            st.show_volume_hud(key, next_audio);
                         }
                     }
                 });

@@ -16,6 +16,7 @@ mod unified_ui;
 mod updater;
 mod usage;
 mod visualizer;
+mod volume_hud;
 mod window_preview;
 mod windows_tracker;
 
