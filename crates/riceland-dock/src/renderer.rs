@@ -1030,18 +1030,26 @@ impl DockSurface {
             let text_col = ColorRgba::from_hex(&config.appearance.text_color);
 
             let k_bg = (t / 0.50).clamp(0.0, 1.0);
-            let pill_r = surface_col.r * 0.65 + accent_col.r * 0.35;
-            let pill_g = surface_col.g * 0.65 + accent_col.g * 0.35;
-            let pill_b = surface_col.b * 0.65 + accent_col.b * 0.35;
-            let pill_a = 0.86f32;
+            let (pill_r, pill_g, pill_b) = if let Some(ref custom_bar) = config.appearance.bar_color
+            {
+                let bc = ColorRgba::from_hex(custom_bar);
+                (bc.r, bc.g, bc.b)
+            } else {
+                (
+                    surface_col.r * 0.65 + accent_col.r * 0.35,
+                    surface_col.g * 0.65 + accent_col.g * 0.35,
+                    surface_col.b * 0.65 + accent_col.b * 0.35,
+                )
+            };
+            let pill_a = config.appearance.bar_opacity.clamp(0.0, 1.0);
 
-            let user_opacity = config.appearance.bar_opacity.clamp(0.0, 1.0);
+            let dock_opacity = config.appearance.dock_opacity.clamp(0.0, 1.0);
             let backdrop_mult = match config.appearance.backdrop {
                 BackdropStyle::Solid => 1.0,
                 BackdropStyle::Acrylic => 0.78,
                 BackdropStyle::Blur => 0.86,
             };
-            let target_alpha = (bg_col.a * backdrop_mult * user_opacity).clamp(0.0, 1.0);
+            let target_alpha = (bg_col.a * backdrop_mult * dock_opacity).clamp(0.0, 1.0);
             let fill_col = D2D1_COLOR_F {
                 r: pill_r + (bg_col.r - pill_r) * k_bg,
                 g: pill_g + (bg_col.g - pill_g) * k_bg,
@@ -1111,7 +1119,7 @@ impl DockSurface {
                     r: border_col.r,
                     g: border_col.g,
                     b: border_col.b,
-                    a: border_col.a * (0.35 + 0.65 * user_opacity),
+                    a: border_col.a * (0.35 + 0.65 * dock_opacity),
                 });
                 for &dx in &layout.dividers_x {
                     rt.DrawLine(
@@ -1413,11 +1421,11 @@ impl DockSurface {
             if t > 0.12
                 && config.appearance.border_width > 0.0
                 && border_col.a > 0.0
-                && user_opacity > 0.03
+                && dock_opacity > 0.03
             {
                 let ba = border_col.a
                     * ((t - 0.12) / 0.55).clamp(0.0, 1.0)
-                    * (user_opacity / 0.35).clamp(0.0, 1.0);
+                    * (dock_opacity / 0.35).clamp(0.0, 1.0);
                 self.brush_a.SetColor(&D2D1_COLOR_F {
                     r: border_col.r,
                     g: border_col.g,

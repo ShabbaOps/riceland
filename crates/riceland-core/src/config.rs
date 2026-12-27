@@ -209,6 +209,12 @@ pub struct AppearanceConfig {
     pub preset: String,
     #[serde(default = "default_backdrop")]
     pub backdrop: BackdropStyle,
+    #[serde(default = "default_dock_opacity")]
+    pub dock_opacity: f32,
+    #[serde(default = "default_bar_preset")]
+    pub bar_preset: String,
+    #[serde(default)]
+    pub bar_color: Option<String>,
     #[serde(default = "default_bar_opacity")]
     pub bar_opacity: f32,
     #[serde(default = "default_bg_color")]
@@ -237,8 +243,14 @@ fn default_preset() -> String {
 fn default_backdrop() -> BackdropStyle {
     BackdropStyle::Solid
 }
-fn default_bar_opacity() -> f32 {
+fn default_dock_opacity() -> f32 {
     0.94
+}
+fn default_bar_preset() -> String {
+    "match".to_string()
+}
+fn default_bar_opacity() -> f32 {
+    0.86
 }
 fn default_bg_color() -> String {
     "#141519FF".to_string()
@@ -273,6 +285,9 @@ impl Default for AppearanceConfig {
         Self {
             preset: default_preset(),
             backdrop: default_backdrop(),
+            dock_opacity: default_dock_opacity(),
+            bar_preset: default_bar_preset(),
+            bar_color: None,
             bar_opacity: default_bar_opacity(),
             background_color: default_bg_color(),
             surface_color: default_surface_color(),
@@ -911,6 +926,17 @@ impl Config {
                 self.appearance.muted_text_color = "#939293FF".into();
             }
             _ => {}
+        }
+    }
+
+    pub fn apply_bar_preset(&mut self, preset_id: &str) {
+        self.appearance.bar_preset = preset_id.to_string();
+        if preset_id == "match" {
+            self.appearance.bar_color = None;
+            return;
+        }
+        if let Some(p) = Self::presets().into_iter().find(|p| p.id == preset_id) {
+            self.appearance.bar_color = Some(p.accent);
         }
     }
 }

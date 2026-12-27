@@ -292,6 +292,15 @@ fn install_update(setup_name: String, setup_url: String, sums_url: String) -> Re
 }
 
 #[tauri::command]
+fn apply_bar_preset(preset_id: String) -> Result<Config, String> {
+    let mut cfg = Config::load_or_create();
+    cfg.apply_bar_preset(&preset_id);
+    cfg.save()?;
+    let _ = notify_running_dock();
+    Ok(cfg)
+}
+
+#[tauri::command]
 fn reset_defaults() -> Result<Config, String> {
     let cfg = Config::default();
     cfg.save()?;
@@ -326,6 +335,7 @@ fn main() {
             get_snapshot,
             save_config,
             apply_preset,
+            apply_bar_preset,
             reset_defaults,
             open_config_folder,
             restart_dock,

@@ -89,6 +89,9 @@ export interface RicelandConfig {
   appearance: {
     preset: string;
     backdrop: BackdropStyle;
+    dock_opacity: number;
+    bar_preset: string;
+    bar_color?: string | null;
     bar_opacity: number;
     background_color: string;
     surface_color: string;

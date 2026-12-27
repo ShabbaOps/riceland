@@ -363,7 +363,15 @@ export default function App() {
     const updated = await invoke<RicelandConfig>("apply_preset", { presetId });
     setConfig(updated);
     setJsonText(JSON.stringify(updated, null, 2));
-    setStatus("Theme applied");
+    setStatus("Dock theme applied");
+    setTimeout(() => setStatus(null), 1200);
+  }
+
+  async function applyBarPreset(presetId: string) {
+    const updated = await invoke<RicelandConfig>("apply_bar_preset", { presetId });
+    setConfig(updated);
+    setJsonText(JSON.stringify(updated, null, 2));
+    setStatus("Bar theme applied");
     setTimeout(() => setStatus(null), 1200);
   }
 
@@ -767,15 +775,20 @@ export default function App() {
   const accentHex = toRgb6(config.appearance.accent_color);
   const textHex = toRgb6(config.appearance.text_color);
   const hoverHex = toRgb6(config.appearance.hover_pill_color);
-  const barOpacity = Math.max(0, Math.min(1, config.appearance.bar_opacity ?? 0.94));
+  const dockOpacity = Math.max(0, Math.min(1, config.appearance.dock_opacity ?? 0.94));
+  const barOpacity = Math.max(0, Math.min(1, config.appearance.bar_opacity ?? 0.86));
+  const barColorHex = config.appearance.bar_color
+    ? toRgb6(config.appearance.bar_color)
+    : accentHex;
+  const barPreset = config.appearance.bar_preset ?? "match";
   const backdropMult =
     config.appearance.backdrop === "acrylic"
       ? 0.78
       : config.appearance.backdrop === "blur"
         ? 0.86
         : 1.0;
-  const effBarAlpha = barOpacity * backdropMult;
-  const effBorderAlpha = barOpacity <= 0.03 ? 0 : Math.min(1, barOpacity / 0.35);
+  const effDockAlpha = dockOpacity * backdropMult;
+  const effBorderAlpha = dockOpacity <= 0.03 ? 0 : Math.min(1, dockOpacity / 0.35);
 
   const visibleBarMods = barOrder.filter(isModVisible);
   const hiddenBarMods = ALL_BAR_MODULES.filter((m) => !isModVisible(m));
@@ -895,7 +908,7 @@ export default function App() {
             Riceland Studio
           </span>
           <span className="rounded bg-[#22222a] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
-            v0.2.5
+            v0.2.6
           </span>
           <div className="ml-2 flex items-center rounded-md border border-[#262630] bg-[#101015] p-0.5 text-[11px]">
             <button
@@ -1035,18 +1048,18 @@ export default function App() {
                 <div className="flex items-center gap-2">
                   <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
-                    Interactive Bar Canvas
+                    Interactive Dock & Bar Canvas
                   </span>
                   <span className="text-[11px] text-zinc-500">
-                    · Drag blocks directly on the bar to reorder · Hover × to hide · Scroll bar for Volume HUD
+                    · Drag blocks on the dock to reorder · Hover × to hide · Scroll for Volume HUD
                   </span>
                 </div>
                 <div className="flex items-center rounded-md border border-[#262630] bg-[#15151b] p-0.5 text-[11px]">
                   {(
                     [
-                      ["expanded", "Expanded"],
+                      ["expanded", "Dock"],
                       ["hover", "Hover Live"],
-                      ["pill", "Gesture Pill"],
+                      ["pill", "Bar"],
                     ] as [StageMode, string][]
                   ).map(([m, label]) => (
                     <button
@@ -1171,10 +1184,9 @@ export default function App() {
                       className="transition-all duration-200"
                       style={{
                         width: config.layout.collapsed_width,
-                        height: Math.max(5, config.layout.collapsed_height),
+                        height: Math.max(4, config.layout.collapsed_height),
                         borderRadius: 999,
-                        background: accentHex,
-                        opacity: 0.9,
+                        background: hexWithAlpha(barColorHex, barOpacity),
                       }}
                     />
                   ) : (
@@ -1185,7 +1197,7 @@ export default function App() {
                         borderRadius: config.layout.floating
                           ? config.layout.corner_radius
                           : 0,
-                        background: hexWithAlpha(bgHex, effBarAlpha),
+                        background: hexWithAlpha(bgHex, effDockAlpha),
                         borderColor: hexWithAlpha(borderHex, effBorderAlpha),
                         color: textHex,
                       }}
@@ -1207,7 +1219,7 @@ export default function App() {
                                 style={{
                                   background: hexWithAlpha(
                                     borderHex,
-                                    0.35 + 0.65 * barOpacity
+                                    0.35 + 0.65 * dockOpacity
                                   ),
                                 }}
                               />
@@ -1335,7 +1347,7 @@ export default function App() {
             <div className="mx-auto max-w-4xl">
               {section === "style" && (
                 <div className="space-y-6">
-                  <Section title="Themes">
+                  <Section title="Dock Themes">
                     <div className="grid grid-cols-4 gap-2.5">
                       {snap.presets.map((p) => {
                         const active = config.appearance.preset === p.id;
@@ -1346,7 +1358,10 @@ export default function App() {
                         return (
                           <button
                             key={p.id}
-                            onClick={() => applyPreset(p.id)}
+                            onClick={() => {
+                              setStageMode("expanded");
+                              applyPreset(p.id);
+                            }}
                             className={`flex flex-col gap-2 rounded-lg border p-2.5 text-left transition ${
                               active
                                 ? "border-indigo-400 bg-[#1e1e2c]"
@@ -1354,7 +1369,7 @@ export default function App() {
                             }`}
                           >
                             <div
-                              className="flex h-11 flex-col items-center justify-end gap-1.5 rounded-md border border-white/5 pb-1.5"
+                              className="flex h-10 items-center justify-center rounded-md border border-white/5"
                               style={{ background: "#0d0d12" }}
                             >
                               <div
@@ -1381,10 +1396,6 @@ export default function App() {
                                   style={{ background: pSurf }}
                                 />
                               </div>
-                              <span
-                                className="h-1 w-9 rounded-full"
-                                style={{ background: pAcc }}
-                              />
                             </div>
                             <div className="flex items-center justify-between">
                               <span className="truncate text-xs font-medium text-zinc-100">
@@ -1400,27 +1411,92 @@ export default function App() {
                     </div>
                   </Section>
 
+                  <Section title="Bar Themes (Collapsed Gesture Bar)">
+                    <div className="flex gap-2 overflow-x-auto pb-1">
+                      <button
+                        onClick={() => {
+                          setStageMode("pill");
+                          applyBarPreset("match");
+                        }}
+                        className={`flex w-28 shrink-0 flex-col gap-2 rounded-lg border p-2.5 text-left transition ${
+                          barPreset === "match"
+                            ? "border-indigo-400 bg-[#1e1e2c]"
+                            : "border-[#252530] bg-[#15151c] hover:border-zinc-500"
+                        }`}
+                      >
+                        <div className="flex h-7 items-center justify-center rounded-md border border-white/5 bg-[#0d0d12]">
+                          <span
+                            className="h-1.5 w-14 rounded-full"
+                            style={{ background: accentHex }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <span className="truncate text-[11px] font-medium text-zinc-100">
+                            Match Dock
+                          </span>
+                          {barPreset === "match" && (
+                            <Check className="h-3 w-3 shrink-0 text-indigo-300" />
+                          )}
+                        </div>
+                      </button>
+                      {snap.presets.map((p) => {
+                        const active = barPreset === p.id;
+                        const pAcc = toRgb6(p.accent);
+                        return (
+                          <button
+                            key={p.id}
+                            onClick={() => {
+                              setStageMode("pill");
+                              applyBarPreset(p.id);
+                            }}
+                            className={`flex w-28 shrink-0 flex-col gap-2 rounded-lg border p-2.5 text-left transition ${
+                              active
+                                ? "border-indigo-400 bg-[#1e1e2c]"
+                                : "border-[#252530] bg-[#15151c] hover:border-zinc-500"
+                            }`}
+                          >
+                            <div className="flex h-7 items-center justify-center rounded-md border border-white/5 bg-[#0d0d12]">
+                              <span
+                                className="h-1.5 w-14 rounded-full"
+                                style={{ background: pAcc }}
+                              />
+                            </div>
+                            <div className="flex items-center justify-between">
+                              <span className="truncate text-[11px] font-medium text-zinc-100">
+                                {p.name}
+                              </span>
+                              {active && (
+                                <Check className="h-3 w-3 shrink-0 text-indigo-300" />
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </Section>
+
                   <div className="grid grid-cols-2 gap-5">
-                    <Section title="Surface Finish & Opacity">
+                    <Section title="Dock Style & Sizing">
                       <div className="space-y-3 rounded-xl border border-[#23232d] bg-[#15151c] p-4">
                         <SliderRow
-                          label="Bar opacity (0% clear floating icons)"
-                          value={Math.round(barOpacity * 100)}
+                          label="Dock opacity (0% clear floating icons)"
+                          value={Math.round(dockOpacity * 100)}
                           min={0}
                           max={100}
                           step={2}
                           suffix="%"
-                          onChange={(v) =>
+                          onChange={(v) => {
+                            setStageMode("expanded");
                             persist({
                               ...config,
                               appearance: {
                                 ...config.appearance,
-                                bar_opacity: v / 100,
+                                dock_opacity: v / 100,
                               },
-                            })
-                          }
+                            });
+                          }}
                         />
-                        <div className="grid grid-cols-3 gap-1.5 pt-1">
+                        <div className="grid grid-cols-3 gap-1.5">
                           {(
                             [
                               ["solid", "Matte Solid"],
@@ -1452,9 +1528,69 @@ export default function App() {
                             );
                           })}
                         </div>
+                        <SliderRow
+                          label="Dock height"
+                          value={config.layout.height}
+                          min={36}
+                          max={64}
+                          step={2}
+                          suffix="px"
+                          onChange={(v) => {
+                            setStageMode("expanded");
+                            persist({
+                              ...config,
+                              layout: { ...config.layout, height: v },
+                            });
+                          }}
+                        />
+                        <SliderRow
+                          label="Icon size"
+                          value={config.layout.icon_size}
+                          min={18}
+                          max={40}
+                          step={2}
+                          suffix="px"
+                          onChange={(v) => {
+                            setStageMode("expanded");
+                            persist({
+                              ...config,
+                              layout: { ...config.layout, icon_size: v },
+                            });
+                          }}
+                        />
+                        <SliderRow
+                          label="Corner radius"
+                          value={config.layout.corner_radius}
+                          min={0}
+                          max={18}
+                          step={1}
+                          suffix="px"
+                          onChange={(v) => {
+                            setStageMode("expanded");
+                            persist({
+                              ...config,
+                              layout: { ...config.layout, corner_radius: v },
+                            });
+                          }}
+                        />
+                        <SliderRow
+                          label="Bottom margin"
+                          value={config.layout.margin_bottom}
+                          min={0}
+                          max={24}
+                          step={1}
+                          suffix="px"
+                          onChange={(v) => {
+                            setStageMode("expanded");
+                            persist({
+                              ...config,
+                              layout: { ...config.layout, margin_bottom: v },
+                            });
+                          }}
+                        />
                         <div className="grid grid-cols-2 gap-2 pt-1">
                           <ColorRow
-                            label="Bar Color"
+                            label="Dock Bg"
                             value={config.appearance.background_color}
                             onChange={(v) =>
                               persist({
@@ -1541,77 +1677,82 @@ export default function App() {
                       </div>
                     </Section>
 
-                    <Section title="Bar & Gesture Pill Sizing">
+                    <Section title="Bar Style & Sizing (Gesture Bar)">
                       <div className="space-y-3 rounded-xl border border-[#23232d] bg-[#15151c] p-4">
                         <SliderRow
-                          label="Bar height"
-                          value={config.layout.height}
-                          min={36}
-                          max={64}
-                          step={2}
-                          suffix="px"
-                          onChange={(v) =>
-                            persist({
-                              ...config,
-                              layout: { ...config.layout, height: v },
-                            })
-                          }
-                        />
-                        <SliderRow
-                          label="Icon size"
-                          value={config.layout.icon_size}
-                          min={18}
-                          max={40}
-                          step={2}
-                          suffix="px"
-                          onChange={(v) =>
-                            persist({
-                              ...config,
-                              layout: { ...config.layout, icon_size: v },
-                            })
-                          }
-                        />
-                        <SliderRow
-                          label="Corner radius"
-                          value={config.layout.corner_radius}
+                          label="Bar opacity"
+                          value={Math.round(barOpacity * 100)}
                           min={0}
-                          max={18}
-                          step={1}
-                          suffix="px"
-                          onChange={(v) =>
+                          max={100}
+                          step={2}
+                          suffix="%"
+                          onChange={(v) => {
+                            setStageMode("pill");
                             persist({
                               ...config,
-                              layout: { ...config.layout, corner_radius: v },
-                            })
-                          }
+                              appearance: {
+                                ...config.appearance,
+                                bar_opacity: v / 100,
+                              },
+                            });
+                          }}
                         />
+                        <div className="flex items-center gap-2">
+                          <div className="flex-1">
+                            <ColorRow
+                              label="Bar Color"
+                              value={config.appearance.bar_color ?? accentHex}
+                              onChange={(v) => {
+                                setStageMode("pill");
+                                persist({
+                                  ...config,
+                                  appearance: {
+                                    ...config.appearance,
+                                    bar_preset: "custom",
+                                    bar_color: v,
+                                  },
+                                });
+                              }}
+                            />
+                          </div>
+                          {config.appearance.bar_color && (
+                            <button
+                              onClick={() => applyBarPreset("match")}
+                              className="rounded-md border border-[#2c2c38] bg-[#1b1b24] px-2.5 py-1.5 text-[11px] text-zinc-300 hover:bg-[#252531]"
+                            >
+                              Match
+                            </button>
+                          )}
+                        </div>
                         <SliderRow
-                          label="Bottom margin"
-                          value={config.layout.margin_bottom}
-                          min={0}
-                          max={24}
-                          step={1}
-                          suffix="px"
-                          onChange={(v) =>
-                            persist({
-                              ...config,
-                              layout: { ...config.layout, margin_bottom: v },
-                            })
-                          }
-                        />
-                        <SliderRow
-                          label="Gesture pill width"
+                          label="Bar width"
                           value={config.layout.collapsed_width}
-                          min={80}
-                          max={280}
+                          min={60}
+                          max={320}
                           step={10}
                           suffix="px"
-                          onChange={(v) =>
+                          onChange={(v) => {
+                            setStageMode("pill");
                             persist({
                               ...config,
                               layout: { ...config.layout, collapsed_width: v },
-                            })
-                          }
+                            });
+                          }}
+                        />
+                        <SliderRow
+                          label="Bar thickness"
+                          value={config.layout.collapsed_height}
+                          min={4}
+                          max={12}
+                          step={1}
+                          suffix="px"
+                          onChange={(v) => {
+                            setStageMode("pill");
+                            persist({
+                              ...config,
+                              layout: { ...config.layout, collapsed_height: v },
+                            });
+                          }}
                         />
                         <SliderRow
                           label="Hover trigger zone"
@@ -1620,12 +1761,13 @@ export default function App() {
                           max={48}
                           step={2}
                           suffix="px"
-                          onChange={(v) =>
+                          onChange={(v) => {
+                            setStageMode("pill");
                             persist({
                               ...config,
                               layout: { ...config.layout, hover_threshold: v },
-                            })
-                          }
+                            });
+                          }}
                         />
                       </div>
                     </Section>
@@ -2215,7 +2357,7 @@ export default function App() {
                       </Row>
                       <div className="flex items-center justify-between border-t border-[#23232c] pt-3">
                         <div className="text-xs text-zinc-400">
-                          {updateMsg ?? "Current version: v0.2.5"} · Shortcut:
+                          {updateMsg ?? "Current version: v0.2.6"} · Shortcut:
                           Ctrl+Alt+Shift+R
                         </div>
                         <div className="flex items-center gap-2">
