@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 
 use chrono::Local;
-use riceland_core::{ColorRgba, Config, DockModule};
+use riceland_core::{ColorRgba, Config, DockModule, MenuButtonIcon};
 use windows::core::{w, Interface};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HWND, RECT};
@@ -281,6 +281,7 @@ pub struct InlineMediaRects {
 pub enum HoverWidget {
     None,
     Start,
+    CustomMenu(usize),
     MediaPrev,
     MediaPlayPause,
     MediaNext,
@@ -294,6 +295,7 @@ pub enum HoverWidget {
 pub enum ActivePanel {
     None,
     Start,
+    CustomMenu(usize),
     Media,
     Usage,
     Tray,
@@ -305,6 +307,7 @@ pub struct DockLayoutMetrics {
     pub width_dip: f32,
     pub height_dip: f32,
     pub start_rect: Option<D2D_RECT_F>,
+    pub custom_menu_rects: Vec<(String, MenuButtonIcon, D2D_RECT_F)>,
     pub media: Option<InlineMediaRects>,
     pub dividers_x: Vec<f32>,
     pub slots: Vec<ItemSlot>,
@@ -371,22 +374,52 @@ pub fn compute_dock_layout(
             match m {
                 DockModule::Start | DockModule::Media => 0,
                 DockModule::PinnedApps => 1,
-                DockModule::OpenApps => 2,
+                DockModule::OpenApps => {
+                    if config.layout.show_pinned_divider {
+                        2
+                    } else {
+                        1
+                    }
+                }
                 DockModule::Usage | DockModule::Tray | DockModule::Clock => 3,
             }
         };
         grp(a) != grp(b)
     };
+    let is_seamless_app_join = |a: DockModule, b: DockModule| -> bool {
+        !config.layout.show_pinned_divider
+            && matches!(
+                (a, b),
+                (DockModule::PinnedApps, DockModule::OpenApps)
+                    | (DockModule::OpenApps, DockModule::PinnedApps)
+            )
+    };
 
     let mut fixed_w = pad_x * 2.0;
+    let custom_count = config.dock_menus.len();
+    let has_start_mod = active_modules.contains(&DockModule::Start);
+    if custom_count > 0 {
+        fixed_w +=
+            custom_count as f32 * start_w + custom_count.saturating_sub(1) as f32 * tight_gap;
+        if has_start_mod {
+            fixed_w += tight_gap;
+        } else if !active_modules.is_empty() {
+            fixed_w += div_gap;
+        }
+    }
     let mut natural_apps_w = 0.0f32;
     for (pos, &m) in active_modules.iter().enumerate() {
         if pos > 0 {
-            fixed_w += if needs_divider(active_modules[pos - 1], m) {
-                div_gap
+            let prev = active_modules[pos - 1];
+            if is_seamless_app_join(prev, m) {
+                natural_apps_w += spacing;
             } else {
-                tight_gap
-            };
+                fixed_w += if needs_divider(prev, m) {
+                    div_gap
+                } else {
+                    tight_gap
+                };
+            }
         }
         match m {
             DockModule::Start => fixed_w += start_w,
@@ -416,6 +449,8 @@ pub fn compute_dock_layout(
 
     let mut x = pad_x;
     let mut start_rect = None;
+    let mut custom_menu_rects: Vec<(String, MenuButtonIcon, D2D_RECT_F)> =
+        Vec::with_capacity(config.dock_menus.len());
     let mut media_rects = None;
     let mut usage_rect = None;
     let mut tray_rect = None;
@@ -423,9 +458,35 @@ pub fn compute_dock_layout(
     let mut dividers_x: Vec<f32> = Vec::new();
     let mut slots: Vec<ItemSlot> = Vec::with_capacity(items.len());
 
+    if !has_start_mod && !config.dock_menus.is_empty() {
+        for (idx, btn) in config.dock_menus.iter().enumerate() {
+            if idx > 0 {
+                x += tight_gap;
+            }
+            custom_menu_rects.push((
+                btn.id.clone(),
+                btn.icon,
+                D2D_RECT_F {
+                    left: x,
+                    top: 7.0,
+                    right: x + start_w,
+                    bottom: h - 7.0,
+                },
+            ));
+            x += start_w;
+        }
+        if !active_modules.is_empty() {
+            dividers_x.push(x + div_gap * 0.5);
+            x += div_gap;
+        }
+    }
+
     for (pos, &m) in active_modules.iter().enumerate() {
         if pos > 0 {
-            if needs_divider(active_modules[pos - 1], m) {
+            let prev = active_modules[pos - 1];
+            if is_seamless_app_join(prev, m) {
+                x += eff_spacing;
+            } else if needs_divider(prev, m) {
                 dividers_x.push(x + div_gap * 0.5);
                 x += div_gap;
             } else {
@@ -441,6 +502,20 @@ pub fn compute_dock_layout(
                     bottom: h - 7.0,
                 });
                 x += start_w;
+                for btn in &config.dock_menus {
+                    x += tight_gap;
+                    custom_menu_rects.push((
+                        btn.id.clone(),
+                        btn.icon,
+                        D2D_RECT_F {
+                            left: x,
+                            top: 7.0,
+                            right: x + start_w,
+                            bottom: h - 7.0,
+                        },
+                    ));
+                    x += start_w;
+                }
             }
             DockModule::Media => {
                 let top = 7.0;
@@ -550,6 +625,7 @@ pub fn compute_dock_layout(
         width_dip,
         height_dip: h,
         start_rect,
+        custom_menu_rects,
         media: media_rects,
         dividers_x,
         slots,
@@ -1104,6 +1180,33 @@ impl DockSurface {
                     self.brush_a
                         .SetColor(&to_d2d(if is_on { accent_col } else { text_col }));
                     draw_start_icon(rt, cx, cy, &self.brush_a);
+                }
+
+                for (cidx, (_, icon, cr)) in layout.custom_menu_rects.iter().enumerate() {
+                    let is_on = active_panel == ActivePanel::CustomMenu(cidx);
+                    if hover_widget == HoverWidget::CustomMenu(cidx) || is_on {
+                        self.brush_a.SetColor(&to_d2d(hover_col));
+                        let bg = D2D1_ROUNDED_RECT {
+                            rect: *cr,
+                            radiusX: 7.0,
+                            radiusY: 7.0,
+                        };
+                        rt.FillRoundedRectangle(&bg, &self.brush_a);
+                    }
+                    let cx = (cr.left + cr.right) * 0.5;
+                    let cy = (cr.top + cr.bottom) * 0.5;
+                    self.brush_a
+                        .SetColor(&to_d2d(if is_on { accent_col } else { text_col }));
+                    self.brush_b.SetColor(&to_d2d(accent_col));
+                    draw_menu_button_icon(
+                        rt,
+                        *icon,
+                        cx,
+                        cy,
+                        &d2d.round_stroke,
+                        &self.brush_a,
+                        &self.brush_b,
+                    );
                 }
 
                 if let Some(ref m) = layout.media {
@@ -2467,6 +2570,206 @@ pub(crate) unsafe fn draw_music_icon(
         },
         brush,
     );
+}
+
+unsafe fn draw_menu_button_icon(
+    rt: &ID2D1RenderTarget,
+    icon: MenuButtonIcon,
+    cx: f32,
+    cy: f32,
+    stroke: &ID2D1StrokeStyle,
+    brush: &ID2D1SolidColorBrush,
+    accent: &ID2D1SolidColorBrush,
+) {
+    match icon {
+        MenuButtonIcon::Grid => draw_start_icon(rt, cx, cy, brush),
+        MenuButtonIcon::Activity => draw_usage_icon(rt, cx, cy, brush, accent),
+        MenuButtonIcon::Tray => draw_chevron_up_icon(rt, cx, cy, stroke, brush, false),
+        MenuButtonIcon::Music => draw_music_icon(rt, cx, cy, stroke, brush),
+        MenuButtonIcon::Sparkles => {
+            rt.DrawLine(
+                D2D_POINT_2F { x: cx, y: cy - 5.8 },
+                D2D_POINT_2F { x: cx, y: cy + 5.8 },
+                brush,
+                1.5,
+                stroke,
+            );
+            rt.DrawLine(
+                D2D_POINT_2F { x: cx - 5.8, y: cy },
+                D2D_POINT_2F { x: cx + 5.8, y: cy },
+                brush,
+                1.5,
+                stroke,
+            );
+            rt.DrawLine(
+                D2D_POINT_2F {
+                    x: cx - 3.6,
+                    y: cy - 3.6,
+                },
+                D2D_POINT_2F {
+                    x: cx + 3.6,
+                    y: cy + 3.6,
+                },
+                accent,
+                1.3,
+                stroke,
+            );
+            rt.DrawLine(
+                D2D_POINT_2F {
+                    x: cx + 3.6,
+                    y: cy - 3.6,
+                },
+                D2D_POINT_2F {
+                    x: cx - 3.6,
+                    y: cy + 3.6,
+                },
+                accent,
+                1.3,
+                stroke,
+            );
+        }
+        MenuButtonIcon::Sliders => {
+            for (dy, kx) in [(-3.6, cx - 2.2), (0.0, cx + 2.4), (3.6, cx - 0.8)] {
+                rt.DrawLine(
+                    D2D_POINT_2F {
+                        x: cx - 5.5,
+                        y: cy + dy,
+                    },
+                    D2D_POINT_2F {
+                        x: cx + 5.5,
+                        y: cy + dy,
+                    },
+                    brush,
+                    1.3,
+                    stroke,
+                );
+                rt.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F { x: kx, y: cy + dy },
+                        radiusX: 1.8,
+                        radiusY: 1.8,
+                    },
+                    accent,
+                );
+            }
+        }
+        MenuButtonIcon::Bell => {
+            let body = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: cx - 4.0,
+                    top: cy - 4.5,
+                    right: cx + 4.0,
+                    bottom: cy + 2.5,
+                },
+                radiusX: 3.5,
+                radiusY: 3.5,
+            };
+            rt.DrawRoundedRectangle(&body, brush, 1.4, None);
+            rt.DrawLine(
+                D2D_POINT_2F {
+                    x: cx - 5.2,
+                    y: cy + 2.5,
+                },
+                D2D_POINT_2F {
+                    x: cx + 5.2,
+                    y: cy + 2.5,
+                },
+                brush,
+                1.5,
+                stroke,
+            );
+            rt.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x: cx, y: cy + 4.7 },
+                    radiusX: 1.4,
+                    radiusY: 1.4,
+                },
+                brush,
+            );
+        }
+        MenuButtonIcon::Calendar => {
+            let box_r = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: cx - 5.2,
+                    top: cy - 4.2,
+                    right: cx + 5.2,
+                    bottom: cy + 5.2,
+                },
+                radiusX: 2.0,
+                radiusY: 2.0,
+            };
+            rt.DrawRoundedRectangle(&box_r, brush, 1.35, None);
+            rt.DrawLine(
+                D2D_POINT_2F {
+                    x: cx - 5.0,
+                    y: cy - 1.2,
+                },
+                D2D_POINT_2F {
+                    x: cx + 5.0,
+                    y: cy - 1.2,
+                },
+                brush,
+                1.2,
+                stroke,
+            );
+            rt.DrawLine(
+                D2D_POINT_2F {
+                    x: cx - 2.4,
+                    y: cy - 5.8,
+                },
+                D2D_POINT_2F {
+                    x: cx - 2.4,
+                    y: cy - 3.4,
+                },
+                brush,
+                1.35,
+                stroke,
+            );
+            rt.DrawLine(
+                D2D_POINT_2F {
+                    x: cx + 2.4,
+                    y: cy - 5.8,
+                },
+                D2D_POINT_2F {
+                    x: cx + 2.4,
+                    y: cy - 3.4,
+                },
+                brush,
+                1.35,
+                stroke,
+            );
+        }
+        MenuButtonIcon::Layers => {
+            for dy in [-3.4f32, 0.2, 3.8] {
+                rt.DrawLine(
+                    D2D_POINT_2F {
+                        x: cx - 5.4,
+                        y: cy + dy,
+                    },
+                    D2D_POINT_2F {
+                        x: cx,
+                        y: cy + dy + 1.8,
+                    },
+                    brush,
+                    1.35,
+                    stroke,
+                );
+                rt.DrawLine(
+                    D2D_POINT_2F {
+                        x: cx,
+                        y: cy + dy + 1.8,
+                    },
+                    D2D_POINT_2F {
+                        x: cx + 5.4,
+                        y: cy + dy,
+                    },
+                    brush,
+                    1.35,
+                    stroke,
+                );
+            }
+        }
+    }
 }
 
 fn to_d2d(c: ColorRgba) -> D2D1_COLOR_F {

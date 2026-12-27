@@ -8,8 +8,25 @@ export type VisualizerDisplayMode =
   | "all_displays"
   | "primary_only";
 
-export type PanelBlock = "controls" | "notifications" | "calendar";
+export type PanelBlock =
+  | "apps"
+  | "controls"
+  | "notifications"
+  | "calendar"
+  | "usage"
+  | "tray"
+  | "media";
 export type PanelLayoutMode = "stack" | "grid2x2";
+export type MenuButtonIcon =
+  | "grid"
+  | "sparkles"
+  | "sliders"
+  | "activity"
+  | "tray"
+  | "bell"
+  | "calendar"
+  | "music"
+  | "layers";
 export type DockModule =
   | "start"
   | "media"
@@ -19,12 +36,20 @@ export type DockModule =
   | "tray"
   | "clock";
 
+export interface DockMenuButton {
+  id: string;
+  label: string;
+  icon: MenuButtonIcon;
+  layout: ControlCenterLayoutConfig;
+}
+
 export interface ControlCenterLayoutConfig {
   mode: PanelLayoutMode;
   enabled_blocks: PanelBlock[];
   stack_order: PanelBlock[];
   grid_left: PanelBlock[];
   grid_right: PanelBlock[];
+  grid_third?: PanelBlock[];
 }
 
 export interface CustomQuickToggle {
@@ -43,6 +68,7 @@ export interface ControlCenterConfig {
 export interface StartMenuConfig {
   replace_win_key: boolean;
   pinned_apps: string[];
+  layout: ControlCenterLayoutConfig;
 }
 
 export interface PinnedApp {
@@ -80,6 +106,7 @@ export interface RicelandConfig {
     show_media: boolean;
     show_pinned_apps: boolean;
     show_open_apps: boolean;
+    show_pinned_divider?: boolean;
     show_visualizer: boolean;
     hide_dock_in_fullscreen: boolean;
     hide_visualizer_in_fullscreen: boolean;
@@ -113,6 +140,7 @@ export interface RicelandConfig {
   };
   control_center: ControlCenterConfig;
   start_menu: StartMenuConfig;
+  dock_menus: DockMenuButton[];
   pinned_apps: PinnedApp[];
 }
 

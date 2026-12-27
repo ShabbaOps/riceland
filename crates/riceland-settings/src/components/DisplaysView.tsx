@@ -63,29 +63,67 @@ export function DisplaysView({
         <div className="grid grid-cols-3 gap-2.5">
           {VIZ_DISPLAY_OPTIONS.map((opt) => {
             const active = vizMode === opt.id;
+            const leftWaves = opt.id !== "primary_only";
+            const rightWaves = true;
             return (
               <button
                 key={opt.id}
                 onClick={() => onSetVizMode(opt.id)}
-                className={`rounded-xl border p-3 text-left transition active:scale-[0.98] ${
+                className={`flex flex-col gap-2 rounded-xl border p-3 text-left transition active:scale-[0.98] ${
                   active
                     ? "border-[var(--rl-accent-border)] bg-white/[0.11] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]"
                     : "border-white/[0.08] bg-black/28 hover:border-white/[0.2] hover:bg-white/[0.06]"
                 }`}
               >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-zinc-100">
-                    {opt.title}
-                  </span>
-                  {active && (
-                    <Check
-                      className="h-3.5 w-3.5"
-                      style={{ color: accentHex }}
-                    />
-                  )}
+                <div className="flex h-12 items-center justify-center gap-2 rounded-lg border border-white/[0.06] bg-black/40 px-2">
+                  {[
+                    { show: leftWaves, main: false },
+                    { show: rightWaves, main: true },
+                  ].map((scr, idx) => (
+                    <div
+                      key={idx}
+                      className="flex h-8 w-12 flex-col items-center justify-end gap-0.5 rounded border p-1"
+                      style={{
+                        borderColor:
+                          active && scr.show
+                            ? `${accentHex}88`
+                            : "rgba(255,255,255,0.14)",
+                        background: "rgba(255,255,255,0.03)",
+                      }}
+                    >
+                      {scr.show && (
+                        <div className="flex items-end gap-0.5">
+                          {[4, 8, 6, 9, 5].map((bh, bi) => (
+                            <span
+                              key={bi}
+                              className="w-1 rounded-t-xs"
+                              style={{
+                                height: bh,
+                                background: active ? accentHex : "#71717a",
+                              }}
+                            />
+                          ))}
+                        </div>
+                      )}
+                      <span className="h-0.5 w-6 rounded-full bg-white/25" />
+                    </div>
+                  ))}
                 </div>
-                <div className="mt-0.5 text-[11px] leading-snug text-zinc-400">
-                  {opt.desc}
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-zinc-100">
+                      {opt.title}
+                    </span>
+                    {active && (
+                      <Check
+                        className="h-3.5 w-3.5"
+                        style={{ color: accentHex }}
+                      />
+                    )}
+                  </div>
+                  <div className="mt-0.5 text-[11px] leading-snug text-zinc-400">
+                    {opt.desc}
+                  </div>
                 </div>
               </button>
             );
@@ -99,6 +137,14 @@ export function DisplaysView({
           {FILTER_OPTIONS.map((opt) => {
             const active =
               (config.multi_monitor.window_filter_mode ?? "auto") === opt.id;
+            const leftDots =
+              opt.id === "per_display"
+                ? [accentHex, "#60a5fa"]
+                : [accentHex, "#60a5fa", "#f472b6"];
+            const rightDots =
+              opt.id === "all_displays" || opt.id === "auto"
+                ? [accentHex, "#60a5fa", "#f472b6"]
+                : ["#f472b6"];
             return (
               <button
                 key={opt.id}
@@ -111,24 +157,46 @@ export function DisplaysView({
                     },
                   })
                 }
-                className={`rounded-xl border p-3 text-left transition active:scale-[0.98] ${
+                className={`flex flex-col gap-2 rounded-xl border p-3 text-left transition active:scale-[0.98] ${
                   active
                     ? "border-[var(--rl-accent-border)] bg-white/[0.11] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]"
                     : "border-white/[0.08] bg-black/28 hover:border-white/[0.2] hover:bg-white/[0.06]"
                 }`}
               >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-zinc-100">
-                    {opt.title}
-                  </span>
-                  {active && (
-                    <Check
-                      className="h-3.5 w-3.5"
-                      style={{ color: accentHex }}
-                    />
-                  )}
+                <div className="flex h-12 items-center justify-center gap-3 rounded-lg border border-white/[0.06] bg-black/40 px-3">
+                  {[leftDots, rightDots].map((dots, idx) => (
+                    <div
+                      key={idx}
+                      className="flex h-8 w-16 flex-col items-center justify-end rounded border border-white/15 bg-white/[0.03] pb-1"
+                    >
+                      <div className="flex items-center gap-1 rounded-full bg-white/[0.08] px-1.5 py-0.5">
+                        {dots.map((col, di) => (
+                          <span
+                            key={di}
+                            className="h-1.5 w-1.5 rounded-full"
+                            style={{ background: col }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  ))}
                 </div>
-                <div className="mt-0.5 text-[11px] text-zinc-400">{opt.desc}</div>
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-zinc-100">
+                      {opt.title}
+                    </span>
+                    {active && (
+                      <Check
+                        className="h-3.5 w-3.5"
+                        style={{ color: accentHex }}
+                      />
+                    )}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-zinc-400">
+                    {opt.desc}
+                  </div>
+                </div>
               </button>
             );
           })}

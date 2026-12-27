@@ -3,7 +3,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER,
+    HKEY_LOCAL_MACHINE, KEY_READ, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
+};
 use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, SHGetKnownFolderItem,
@@ -12,20 +17,385 @@ use windows::Win32::UI::Shell::{
 
 use crate::windows_tracker::launch_app;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartEntryKind {
+    App,
+    WindowsSetting,
+}
+
 #[derive(Debug, Clone)]
 pub struct StartAppEntry {
     pub name: String,
     pub name_lower: String,
     pub lnk_path: String,
+    pub kind: StartEntryKind,
+    pub keywords: Vec<String>,
+    pub subtitle: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PowerAction {
     Settings,
+    PowerMenu,
     Lock,
     Sleep,
     Restart,
     Shutdown,
+}
+
+fn feature(name: &str, target: &str, subtitle: &str, keywords: &[&str]) -> StartAppEntry {
+    let mut kw: Vec<String> = keywords.iter().map(|s| s.to_lowercase()).collect();
+    kw.push(name.to_lowercase());
+    StartAppEntry {
+        name: name.to_string(),
+        name_lower: name.to_lowercase(),
+        lnk_path: target.to_string(),
+        kind: StartEntryKind::WindowsSetting,
+        keywords: kw,
+        subtitle: Some(subtitle.to_string()),
+    }
+}
+
+pub fn windows_feature_entries() -> Vec<StartAppEntry> {
+    vec![
+        feature(
+            "Display settings",
+            "ms-settings:display",
+            "Windows Settings",
+            &[
+                "display",
+                "screen",
+                "monitor",
+                "monitors",
+                "resolution",
+                "refresh rate",
+                "hdr",
+                "scale",
+                "scaling",
+                "multiple displays",
+                "dual monitor",
+                "orientation",
+            ],
+        ),
+        feature(
+            "Add or remove programs",
+            "ms-settings:appsfeatures",
+            "Windows Settings",
+            &[
+                "add or remove programs",
+                "installed apps",
+                "uninstall",
+                "remove program",
+                "programs and features",
+                "apps & features",
+                "apps and features",
+            ],
+        ),
+        feature(
+            "Sound settings",
+            "ms-settings:sound",
+            "Windows Settings",
+            &[
+                "sound",
+                "audio",
+                "volume",
+                "speakers",
+                "headphones",
+                "microphone",
+                "input",
+                "output",
+                "mixer",
+            ],
+        ),
+        feature(
+            "Bluetooth & devices",
+            "ms-settings:bluetooth",
+            "Windows Settings",
+            &[
+                "bluetooth",
+                "devices",
+                "pair",
+                "wireless",
+                "mouse",
+                "keyboard",
+                "controller",
+            ],
+        ),
+        feature(
+            "Wi-Fi settings",
+            "ms-settings:network-wifi",
+            "Windows Settings",
+            &["wifi", "wi-fi", "wireless", "network", "internet"],
+        ),
+        feature(
+            "Network & internet",
+            "ms-settings:network",
+            "Windows Settings",
+            &[
+                "network", "internet", "ethernet", "vpn", "proxy", "adapter", "hotspot",
+            ],
+        ),
+        feature(
+            "Power & battery",
+            "ms-settings:powersleep",
+            "Windows Settings",
+            &[
+                "power",
+                "sleep",
+                "battery",
+                "hibernate",
+                "screen timeout",
+                "energy",
+                "power plan",
+            ],
+        ),
+        feature(
+            "Storage settings",
+            "ms-settings:storagesense",
+            "Windows Settings",
+            &[
+                "storage",
+                "disk space",
+                "cleanup",
+                "temporary files",
+                "drives",
+                "free space",
+            ],
+        ),
+        feature(
+            "Windows Update",
+            "ms-settings:windowsupdate",
+            "Windows Settings",
+            &[
+                "windows update",
+                "update",
+                "updates",
+                "check for updates",
+                "patch",
+            ],
+        ),
+        feature(
+            "Personalization",
+            "ms-settings:personalization",
+            "Windows Settings",
+            &[
+                "personalization",
+                "wallpaper",
+                "background",
+                "themes",
+                "colors",
+                "dark mode",
+                "lock screen",
+            ],
+        ),
+        feature(
+            "Taskbar settings",
+            "ms-settings:taskbar",
+            "Windows Settings",
+            &["taskbar", "system tray", "notification area"],
+        ),
+        feature(
+            "Default apps",
+            "ms-settings:defaultapps",
+            "Windows Settings",
+            &["default apps", "default browser", "file associations"],
+        ),
+        feature(
+            "Startup apps",
+            "ms-settings:startupapps",
+            "Windows Settings",
+            &["startup", "startup apps", "autostart", "boot"],
+        ),
+        feature(
+            "Notifications settings",
+            "ms-settings:notifications",
+            "Windows Settings",
+            &["notifications", "focus", "do not disturb", "alerts"],
+        ),
+        feature(
+            "Night light",
+            "ms-settings:nightlight",
+            "Windows Settings",
+            &["night light", "blue light", "warm screen"],
+        ),
+        feature(
+            "Privacy & security",
+            "ms-settings:privacy",
+            "Windows Settings",
+            &["privacy", "permissions", "camera", "location", "security"],
+        ),
+        feature(
+            "Windows Security",
+            "windowsdefender:",
+            "Windows Feature",
+            &[
+                "windows security",
+                "defender",
+                "antivirus",
+                "virus",
+                "firewall",
+            ],
+        ),
+        feature(
+            "Date & time",
+            "ms-settings:dateandtime",
+            "Windows Settings",
+            &["date", "time", "clock", "timezone", "time zone"],
+        ),
+        feature(
+            "Language & region",
+            "ms-settings:regionlanguage",
+            "Windows Settings",
+            &["language", "region", "keyboard layout", "locale"],
+        ),
+        feature(
+            "Accounts",
+            "ms-settings:yourinfo",
+            "Windows Settings",
+            &[
+                "accounts",
+                "user",
+                "sign in",
+                "password",
+                "pin",
+                "windows hello",
+            ],
+        ),
+        feature(
+            "Gaming & Game Mode",
+            "ms-settings:gaming-gamemode",
+            "Windows Settings",
+            &["gaming", "game mode", "xbox", "game bar", "captures"],
+        ),
+        feature(
+            "Accessibility",
+            "ms-settings:easeofaccess",
+            "Windows Settings",
+            &[
+                "accessibility",
+                "ease of access",
+                "magnifier",
+                "narrator",
+                "captions",
+            ],
+        ),
+        feature(
+            "Printers & scanners",
+            "ms-settings:printers",
+            "Windows Settings",
+            &["printers", "scanners", "print"],
+        ),
+        feature(
+            "Mouse settings",
+            "ms-settings:mousetouchpad",
+            "Windows Settings",
+            &["mouse", "pointer", "cursor", "touchpad", "scroll"],
+        ),
+        feature(
+            "About this PC",
+            "ms-settings:about",
+            "Windows Settings",
+            &[
+                "about",
+                "system info",
+                "pc name",
+                "specs",
+                "ram",
+                "processor",
+                "windows version",
+            ],
+        ),
+        feature(
+            "Windows Settings",
+            "ms-settings:",
+            "Windows Settings",
+            &["settings", "windows settings", "preferences"],
+        ),
+        feature(
+            "Control Panel",
+            "control.exe",
+            "Windows Feature",
+            &["control panel", "classic settings", "uninstall a program"],
+        ),
+        feature(
+            "Task Manager",
+            "taskmgr.exe",
+            "Windows Feature",
+            &[
+                "task manager",
+                "processes",
+                "performance",
+                "cpu",
+                "memory",
+                "gpu",
+            ],
+        ),
+        feature(
+            "Device Manager",
+            "devmgmt.msc",
+            "Windows Feature",
+            &["device manager", "drivers", "hardware", "usb", "devices"],
+        ),
+        feature(
+            "Disk Management",
+            "diskmgmt.msc",
+            "Windows Feature",
+            &[
+                "disk management",
+                "partitions",
+                "format",
+                "volumes",
+                "create and format",
+            ],
+        ),
+        feature(
+            "Services",
+            "services.msc",
+            "Windows Feature",
+            &["services", "background services", "windows services"],
+        ),
+        feature(
+            "Environment Variables",
+            "rundll32.exe sysdm.cpl,EditEnvironmentVariables",
+            "Windows Feature",
+            &[
+                "environment variables",
+                "edit the system environment variables",
+                "path",
+                "env vars",
+            ],
+        ),
+        feature(
+            "Registry Editor",
+            "regedit.exe",
+            "Windows Feature",
+            &["registry editor", "regedit", "registry"],
+        ),
+        feature(
+            "Event Viewer",
+            "eventvwr.msc",
+            "Windows Feature",
+            &["event viewer", "event logs", "crash logs", "system logs"],
+        ),
+        feature(
+            "Resource Monitor",
+            "resmon.exe",
+            "Windows Feature",
+            &["resource monitor", "network monitor", "disk activity"],
+        ),
+        feature(
+            "System Information",
+            "msinfo32.exe",
+            "Windows Feature",
+            &["system information", "msinfo32", "bios", "motherboard"],
+        ),
+        feature(
+            "Command Prompt",
+            "cmd.exe",
+            "Windows Feature",
+            &["command prompt", "cmd", "console"],
+        ),
+    ]
 }
 
 pub fn index_start_menu_apps() -> Vec<StartAppEntry> {
@@ -46,6 +416,12 @@ pub fn index_start_menu_apps() -> Vec<StartAppEntry> {
     }
 
     collect_apps_folder(&mut seen, &mut apps);
+
+    for feat in windows_feature_entries() {
+        if seen.insert(format!("__win__:{}", feat.name_lower)) {
+            apps.push(feat);
+        }
+    }
 
     apps.sort_by(|a, b| a.name_lower.cmp(&b.name_lower));
     apps
@@ -138,6 +514,9 @@ fn walk_shortcuts(dir: &Path, seen: &mut HashSet<String>, out: &mut Vec<StartApp
                     name,
                     name_lower: lower,
                     lnk_path: path.to_string_lossy().to_string(),
+                    kind: StartEntryKind::App,
+                    keywords: Vec::new(),
+                    subtitle: None,
                 });
             }
         }
@@ -190,6 +569,9 @@ fn collect_apps_folder(seen: &mut HashSet<String>, out: &mut Vec<StartAppEntry>)
                         name,
                         name_lower: lower,
                         lnk_path: format!("shell:AppsFolder\\{aumid}"),
+                        kind: StartEntryKind::App,
+                        keywords: Vec::new(),
+                        subtitle: None,
                     });
                 }
             }
@@ -204,6 +586,9 @@ pub fn filter_start_apps<'a>(
     pinned_apps: &[String],
 ) -> Vec<&'a StartAppEntry> {
     let pin_rank = |app: &StartAppEntry| -> Option<usize> {
+        if app.kind != StartEntryKind::App {
+            return None;
+        }
         pinned_apps.iter().position(|p| {
             p.eq_ignore_ascii_case(&app.lnk_path) || p.eq_ignore_ascii_case(&app.name)
         })
@@ -211,7 +596,10 @@ pub fn filter_start_apps<'a>(
 
     let q = query.trim().to_lowercase();
     if q.is_empty() {
-        let mut all: Vec<&'a StartAppEntry> = apps.iter().collect();
+        let mut all: Vec<&'a StartAppEntry> = apps
+            .iter()
+            .filter(|a| a.kind == StartEntryKind::App)
+            .collect();
         all.sort_by(|a, b| match (pin_rank(a), pin_rank(b)) {
             (Some(pa), Some(pb)) => pa.cmp(&pb),
             (Some(_), None) => std::cmp::Ordering::Less,
@@ -221,14 +609,28 @@ pub fn filter_start_apps<'a>(
         return all;
     }
 
+    let words: Vec<&str> = q.split_whitespace().collect();
     let mut scored: Vec<(u8, &'a StartAppEntry)> = Vec::new();
     for app in apps {
-        if app.name_lower.starts_with(&q) {
-            scored.push((0, app));
-        } else if app.name_lower.contains(&q) {
-            scored.push((1, app));
+        let rank = if app.name_lower == q || app.keywords.iter().any(|k| k == &q) {
+            Some(0)
+        } else if app.name_lower.starts_with(&q) || app.keywords.iter().any(|k| k.starts_with(&q)) {
+            Some(1)
+        } else if app.name_lower.contains(&q)
+            || app.keywords.iter().any(|k| k.contains(&q))
+            || (words.len() > 1
+                && words.iter().all(|w| {
+                    app.name_lower.contains(w) || app.keywords.iter().any(|k| k.contains(w))
+                }))
+        {
+            Some(2)
         } else if fuzzy_subsequence(&app.name_lower, &q) {
-            scored.push((2, app));
+            Some(3)
+        } else {
+            None
+        };
+        if let Some(r) = rank {
+            scored.push((r, app));
         }
     }
     scored.sort_by(|a, b| {
@@ -264,14 +666,202 @@ fn fuzzy_subsequence(haystack: &str, needle: &str) -> bool {
 pub fn launch_start_app(entry: &StartAppEntry) {
     if entry.lnk_path.starts_with("shell:") {
         launch_app("explorer.exe", &entry.lnk_path);
+    } else if entry.kind == StartEntryKind::WindowsSetting {
+        if let Some((exe, args)) = entry.lnk_path.split_once(' ') {
+            launch_app(exe, args);
+        } else {
+            launch_app(&entry.lnk_path, "");
+        }
     } else {
         launch_app(&entry.lnk_path, "");
     }
 }
 
+pub fn uninstall_start_app(entry: &StartAppEntry) {
+    if entry.kind != StartEntryKind::App {
+        return;
+    }
+    if entry.lnk_path.starts_with("shell:") {
+        launch_app("ms-settings:appsfeatures", "");
+        return;
+    }
+    if let Some(uninstall_cmd) = find_uninstall_string(&entry.name) {
+        let (exe, args) = parse_uninstall_command(&uninstall_cmd);
+        if !exe.is_empty() {
+            launch_app(&exe, &args);
+            return;
+        }
+    }
+    launch_app("ms-settings:appsfeatures", "");
+}
+
+fn parse_uninstall_command(raw: &str) -> (String, String) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (String::new(), String::new());
+    }
+    let (exe, mut args) = if let Some(rest) = trimmed.strip_prefix('"') {
+        if let Some(end) = rest.find('"') {
+            (rest[..end].to_string(), rest[end + 1..].trim().to_string())
+        } else {
+            (rest.to_string(), String::new())
+        }
+    } else if let Some((head, tail)) = trimmed.split_once(' ') {
+        if head.to_lowercase().ends_with(".exe") || head.eq_ignore_ascii_case("msiexec") {
+            (head.to_string(), tail.trim().to_string())
+        } else if let Some(idx) = trimmed.to_lowercase().find(".exe") {
+            let split = idx + 4;
+            (
+                trimmed[..split].trim().to_string(),
+                trimmed[split..].trim().to_string(),
+            )
+        } else {
+            (head.to_string(), tail.trim().to_string())
+        }
+    } else {
+        (trimmed.to_string(), String::new())
+    };
+
+    if exe.to_lowercase().ends_with("msiexec.exe") || exe.eq_ignore_ascii_case("msiexec") {
+        args = args.replace("/I", "/X").replace("/i", "/X");
+    }
+    (exe, args)
+}
+
+fn read_reg_string(hkey: HKEY, value_name: &str) -> Option<String> {
+    let wide_name: Vec<u16> = value_name
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut val_type = REG_VALUE_TYPE(0);
+    let mut size: u32 = 0;
+    unsafe {
+        if RegQueryValueExW(
+            hkey,
+            PCWSTR(wide_name.as_ptr()),
+            None,
+            Some(&mut val_type),
+            None,
+            Some(&mut size),
+        )
+        .is_err()
+            || size == 0
+        {
+            return None;
+        }
+        if val_type != REG_SZ && val_type != REG_EXPAND_SZ {
+            return None;
+        }
+        let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+        if RegQueryValueExW(
+            hkey,
+            PCWSTR(wide_name.as_ptr()),
+            None,
+            Some(&mut val_type),
+            Some(buf.as_mut_ptr() as *mut u8),
+            Some(&mut size),
+        )
+        .is_err()
+        {
+            return None;
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let text = String::from_utf16_lossy(&buf[..len]).trim().to_string();
+        if text.is_empty() {
+            None
+        } else {
+            Some(text)
+        }
+    }
+}
+
+fn find_uninstall_string(app_name: &str) -> Option<String> {
+    let target = app_name.trim().to_lowercase();
+    if target.is_empty() {
+        return None;
+    }
+    let hives = [
+        (
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+        (
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+        (
+            HKEY_CURRENT_USER,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+    ];
+
+    let mut best: Option<(u8, String)> = None;
+    for (root, subkey) in hives {
+        let wide_sub: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut parent = HKEY::default();
+        unsafe {
+            if RegOpenKeyExW(root, PCWSTR(wide_sub.as_ptr()), 0, KEY_READ, &mut parent).is_err() {
+                continue;
+            }
+            let mut idx = 0u32;
+            loop {
+                let mut name_buf = [0u16; 256];
+                let mut name_len = name_buf.len() as u32;
+                let res = RegEnumKeyExW(
+                    parent,
+                    idx,
+                    PWSTR(name_buf.as_mut_ptr()),
+                    &mut name_len,
+                    None,
+                    PWSTR::null(),
+                    None,
+                    None,
+                );
+                if res.is_err() {
+                    break;
+                }
+                idx += 1;
+                let mut child = HKEY::default();
+                if RegOpenKeyExW(parent, PCWSTR(name_buf.as_ptr()), 0, KEY_READ, &mut child).is_ok()
+                {
+                    if let (Some(display), Some(uninstall)) = (
+                        read_reg_string(child, "DisplayName"),
+                        read_reg_string(child, "UninstallString"),
+                    ) {
+                        let d_lower = display.to_lowercase();
+                        let score = if d_lower == target {
+                            Some(0)
+                        } else if d_lower.starts_with(&target) || target.starts_with(&d_lower) {
+                            Some(1)
+                        } else if d_lower.contains(&target)
+                            || (d_lower.len() >= 4 && target.contains(&d_lower))
+                        {
+                            Some(2)
+                        } else {
+                            None
+                        };
+                        if let Some(s) = score {
+                            if best.as_ref().is_none_or(|(bs, _)| s < *bs) {
+                                best = Some((s, uninstall));
+                            }
+                        }
+                    }
+                    let _ = RegCloseKey(child);
+                }
+            }
+            let _ = RegCloseKey(parent);
+        }
+        if best.as_ref().is_some_and(|(s, _)| *s == 0) {
+            break;
+        }
+    }
+    best.map(|(_, cmd)| cmd)
+}
+
 pub fn execute_power_action(action: PowerAction) {
     match action {
         PowerAction::Settings => launch_app("ms-settings:", ""),
+        PowerAction::PowerMenu => {}
         PowerAction::Lock => unsafe {
             let _ = LockWorkStation();
         },
@@ -286,5 +876,46 @@ pub fn execute_power_action(action: PowerAction) {
         PowerAction::Shutdown => {
             let _ = Command::new("shutdown.exe").args(["/s", "/t", "0"]).spawn();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_finds_windows_features_and_hides_them_when_empty() {
+        let mut entries = windows_feature_entries();
+        entries.push(StartAppEntry {
+            name: "Discord".into(),
+            name_lower: "discord".into(),
+            lnk_path: r"C:\Users\me\Discord.lnk".into(),
+            kind: StartEntryKind::App,
+            keywords: Vec::new(),
+            subtitle: None,
+        });
+
+        let empty = filter_start_apps(&entries, "", &[]);
+        assert_eq!(empty.len(), 1);
+        assert_eq!(empty[0].name, "Discord");
+
+        let display = filter_start_apps(&entries, "display", &[]);
+        assert!(!display.is_empty());
+        assert_eq!(display[0].name, "Display settings");
+
+        let remove = filter_start_apps(&entries, "add or remove programs", &[]);
+        assert!(!remove.is_empty());
+        assert_eq!(remove[0].name, "Add or remove programs");
+    }
+
+    #[test]
+    fn parses_quoted_and_msiexec_uninstall_commands() {
+        let (exe, args) = parse_uninstall_command(r#""C:\Program Files\App\unins000.exe" /SILENT"#);
+        assert_eq!(exe, r"C:\Program Files\App\unins000.exe");
+        assert_eq!(args, "/SILENT");
+
+        let (m_exe, m_args) = parse_uninstall_command("MsiExec.exe /I{12345678-ABCD}");
+        assert_eq!(m_exe, "MsiExec.exe");
+        assert_eq!(m_args, "/X{12345678-ABCD}");
     }
 }

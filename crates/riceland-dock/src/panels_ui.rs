@@ -4,13 +4,13 @@ use std::ffi::c_void;
 use riceland_core::{ColorRgba, Config};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
-    D2D_SIZE_U,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN,
+    D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1Bitmap, ID2D1HwndRenderTarget, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-    D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
-    D2D1_ROUNDED_RECT,
+    ID2D1Bitmap, ID2D1HwndRenderTarget, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_ROUNDED_RECT, D2D1_SWEEP_DIRECTION_CLOCKWISE,
 };
 use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -21,7 +21,7 @@ use crate::renderer::{
     create_software_rt, draw_music_icon, draw_next_icon, draw_pause_icon, draw_play_icon,
     draw_prev_icon, draw_rounded_bitmap, D2DContext,
 };
-use crate::start_menu::{PowerAction, StartAppEntry};
+use crate::start_menu::{PowerAction, StartAppEntry, StartEntryKind};
 
 fn to_d2d(c: ColorRgba) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
@@ -83,6 +83,7 @@ pub struct StartMenuSurface {
     bitmaps: HashMap<String, ID2D1Bitmap>,
 }
 
+#[allow(dead_code)]
 impl StartMenuSurface {
     pub const W_DIP: f32 = 440.0;
     pub const H_DIP: f32 = 416.0;
@@ -241,7 +242,7 @@ impl StartMenuSurface {
         }
     }
 
-    pub fn power_button_rects() -> [(PowerAction, D2D_RECT_F); 5] {
+    pub fn power_button_rects() -> [(PowerAction, D2D_RECT_F); 2] {
         let y0 = Self::H_DIP - 46.0;
         let y1 = Self::H_DIP - 14.0;
         [
@@ -250,43 +251,16 @@ impl StartMenuSurface {
                 D2D_RECT_F {
                     left: 14.0,
                     top: y0,
-                    right: 94.0,
+                    right: 102.0,
                     bottom: y1,
                 },
             ),
             (
-                PowerAction::Lock,
+                PowerAction::PowerMenu,
                 D2D_RECT_F {
-                    left: 178.0,
+                    left: Self::W_DIP - 48.0,
                     top: y0,
-                    right: 234.0,
-                    bottom: y1,
-                },
-            ),
-            (
-                PowerAction::Sleep,
-                D2D_RECT_F {
-                    left: 240.0,
-                    top: y0,
-                    right: 300.0,
-                    bottom: y1,
-                },
-            ),
-            (
-                PowerAction::Restart,
-                D2D_RECT_F {
-                    left: 306.0,
-                    top: y0,
-                    right: 368.0,
-                    bottom: y1,
-                },
-            ),
-            (
-                PowerAction::Shutdown,
-                D2D_RECT_F {
-                    left: 374.0,
-                    top: y0,
-                    right: 426.0,
+                    right: Self::W_DIP - 14.0,
                     bottom: y1,
                 },
             ),
@@ -317,9 +291,13 @@ impl StartMenuSurface {
         let mut icons: Vec<Option<ID2D1Bitmap>> = Vec::with_capacity(vis_layout.cells.len());
         for cell in &vis_layout.cells {
             if let Some(app) = all_filtered.get(cell.app_index) {
-                let bmp = icon_cache.get_for_path(&app.lnk_path);
-                let key = app.lnk_path.to_lowercase();
-                icons.push(upload_bitmap(&self.rt, &mut self.bitmaps, &key, &bmp));
+                if app.kind == StartEntryKind::WindowsSetting {
+                    icons.push(None);
+                } else {
+                    let bmp = icon_cache.get_for_path(&app.lnk_path);
+                    let key = app.lnk_path.to_lowercase();
+                    icons.push(upload_bitmap(&self.rt, &mut self.bitmaps, &key, &bmp));
+                }
             } else {
                 icons.push(None);
             }
@@ -536,13 +514,41 @@ impl StartMenuSurface {
                             D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                             None,
                         );
+                    } else if app.kind == StartEntryKind::WindowsSetting {
+                        let gcx = (icon_r.left + icon_r.right) * 0.5;
+                        let gcy = (icon_r.top + icon_r.bottom) * 0.5;
+                        if let Some(ref ab) = accent_b {
+                            draw_gear_glyph(&self.rt, gcx, gcy, 6.2, ab, &d2d.round_stroke);
+                        }
                     }
+                    let right_edge = if let Some(ref sub) = app.subtitle {
+                        if let Some(ref mb) = muted_b {
+                            let sw: Vec<u16> = sub.encode_utf16().collect();
+                            let sr = D2D_RECT_F {
+                                left: rr_box.right - 122.0,
+                                top: rr_box.top,
+                                right: rr_box.right - 10.0,
+                                bottom: rr_box.bottom,
+                            };
+                            self.rt.DrawText(
+                                &sw,
+                                &d2d.popover_value_format,
+                                &sr,
+                                mb,
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                        }
+                        rr_box.right - 126.0
+                    } else {
+                        rr_box.right - 12.0
+                    };
                     if let Some(ref tb) = text_b {
                         let lw: Vec<u16> = app.name.encode_utf16().collect();
                         let lr = D2D_RECT_F {
                             left: rr_box.left + 44.0,
                             top: rr_box.top,
-                            right: rr_box.right - 12.0,
+                            right: right_edge,
                             bottom: rr_box.bottom,
                         };
                         self.rt.DrawText(
@@ -598,25 +604,9 @@ impl StartMenuSurface {
                 );
             }
 
-            let danger_b = self
-                .rt
-                .CreateSolidColorBrush(
-                    &D2D1_COLOR_F {
-                        r: 0.95,
-                        g: 0.55,
-                        b: 0.66,
-                        a: 0.28,
-                    },
-                    None,
-                )
-                .ok();
-
             for (act, rect) in Self::power_button_rects() {
-                let is_confirm = confirm_power == Some(act);
-                let is_hover = hover_power == Some(act);
-                let bg_b = if is_confirm {
-                    danger_b.as_ref().or(hover_b.as_ref())
-                } else if is_hover {
+                let is_hover = hover_power == Some(act) || confirm_power == Some(act);
+                let bg_b = if is_hover {
                     hover_b.as_ref().or(surf_b.as_ref())
                 } else {
                     surf_b.as_ref()
@@ -624,37 +614,169 @@ impl StartMenuSurface {
                 if let Some(b) = bg_b {
                     let brr = D2D1_ROUNDED_RECT {
                         rect,
-                        radiusX: 6.0,
-                        radiusY: 6.0,
+                        radiusX: 7.0,
+                        radiusY: 7.0,
                     };
                     self.rt.FillRoundedRectangle(&brr, b);
                 }
                 if let Some(ref tb) = text_b {
-                    let lbl = if is_confirm {
-                        "Sure?"
-                    } else {
-                        match act {
-                            PowerAction::Settings => "Settings",
-                            PowerAction::Lock => "Lock",
-                            PowerAction::Sleep => "Sleep",
-                            PowerAction::Restart => "Restart",
-                            PowerAction::Shutdown => "Power",
+                    match act {
+                        PowerAction::Settings => {
+                            let cy = (rect.top + rect.bottom) * 0.5;
+                            draw_gear_glyph(
+                                &self.rt,
+                                rect.left + 16.0,
+                                cy,
+                                4.6,
+                                tb,
+                                &d2d.round_stroke,
+                            );
+                            let lw: Vec<u16> = "Settings".encode_utf16().collect();
+                            let lr = D2D_RECT_F {
+                                left: rect.left + 26.0,
+                                top: rect.top,
+                                right: rect.right - 6.0,
+                                bottom: rect.bottom,
+                            };
+                            self.rt.DrawText(
+                                &lw,
+                                &d2d.tray_footer_format,
+                                &lr,
+                                tb,
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                DWRITE_MEASURING_MODE_NATURAL,
+                            );
                         }
-                    };
-                    let lw: Vec<u16> = lbl.encode_utf16().collect();
-                    self.rt.DrawText(
-                        &lw,
-                        &d2d.tray_footer_format,
-                        &rect,
-                        tb,
-                        D2D1_DRAW_TEXT_OPTIONS_NONE,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
+                        PowerAction::PowerMenu => {
+                            let cx = (rect.left + rect.right) * 0.5;
+                            let cy = (rect.top + rect.bottom) * 0.5;
+                            draw_power_glyph(&self.rt, &d2d.factory, cx, cy, tb, &d2d.round_stroke);
+                        }
+                        _ => {}
+                    }
                 }
             }
 
             let _ = self.rt.EndDraw(None, None);
         }
+    }
+}
+
+pub(crate) unsafe fn draw_power_glyph(
+    rt: &ID2D1HwndRenderTarget,
+    factory: &windows::Win32::Graphics::Direct2D::ID2D1Factory,
+    cx: f32,
+    cy: f32,
+    brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
+    stroke: &windows::Win32::Graphics::Direct2D::ID2D1StrokeStyle,
+) {
+    if let Ok(geom) = factory.CreatePathGeometry() {
+        if let Ok(sink) = geom.Open() {
+            let r = 5.2f32;
+            sink.BeginFigure(
+                D2D_POINT_2F {
+                    x: cx + 3.1,
+                    y: cy - 4.1,
+                },
+                D2D1_FIGURE_BEGIN_HOLLOW,
+            );
+            sink.AddArc(&D2D1_ARC_SEGMENT {
+                point: D2D_POINT_2F {
+                    x: cx - 3.1,
+                    y: cy - 4.1,
+                },
+                size: D2D_SIZE_F {
+                    width: r,
+                    height: r,
+                },
+                rotationAngle: 0.0,
+                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                arcSize: D2D1_ARC_SIZE_LARGE,
+            });
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            let _ = sink.Close();
+            rt.DrawGeometry(&geom, brush, 1.55, stroke);
+        }
+    }
+    rt.DrawLine(
+        D2D_POINT_2F { x: cx, y: cy - 6.2 },
+        D2D_POINT_2F { x: cx, y: cy - 0.8 },
+        brush,
+        1.65,
+        stroke,
+    );
+}
+
+pub(crate) unsafe fn draw_gear_glyph(
+    rt: &ID2D1HwndRenderTarget,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
+    stroke: &windows::Win32::Graphics::Direct2D::ID2D1StrokeStyle,
+) {
+    rt.DrawEllipse(
+        &D2D1_ELLIPSE {
+            point: D2D_POINT_2F { x: cx, y: cy },
+            radiusX: radius * 0.52,
+            radiusY: radius * 0.52,
+        },
+        brush,
+        1.35,
+        None,
+    );
+    for i in 0..8 {
+        let ang = (i as f32) * std::f32::consts::FRAC_PI_4;
+        let (s, c) = ang.sin_cos();
+        rt.DrawLine(
+            D2D_POINT_2F {
+                x: cx + c * (radius * 0.72),
+                y: cy + s * (radius * 0.72),
+            },
+            D2D_POINT_2F {
+                x: cx + c * (radius * 1.12),
+                y: cy + s * (radius * 1.12),
+            },
+            brush,
+            1.45,
+            stroke,
+        );
+    }
+}
+
+pub(crate) unsafe fn draw_sun_glyph(
+    rt: &ID2D1HwndRenderTarget,
+    cx: f32,
+    cy: f32,
+    brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
+    stroke: &windows::Win32::Graphics::Direct2D::ID2D1StrokeStyle,
+) {
+    rt.DrawEllipse(
+        &D2D1_ELLIPSE {
+            point: D2D_POINT_2F { x: cx, y: cy },
+            radiusX: 3.1,
+            radiusY: 3.1,
+        },
+        brush,
+        1.4,
+        None,
+    );
+    for i in 0..8 {
+        let ang = (i as f32) * std::f32::consts::FRAC_PI_4;
+        let (s, c) = ang.sin_cos();
+        rt.DrawLine(
+            D2D_POINT_2F {
+                x: cx + c * 4.8,
+                y: cy + s * 4.8,
+            },
+            D2D_POINT_2F {
+                x: cx + c * 6.5,
+                y: cy + s * 6.5,
+            },
+            brush,
+            1.35,
+            stroke,
+        );
     }
 }
 

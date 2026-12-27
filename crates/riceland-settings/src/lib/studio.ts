@@ -1,5 +1,7 @@
 import type {
+  ControlCenterLayoutConfig,
   DockModule,
+  MenuButtonIcon,
   PanelBlock,
   RicelandConfig,
   VisualizerDisplayMode,
@@ -55,16 +57,49 @@ export const BAR_MODULE_META: Record<
 };
 
 export const BLOCK_META: Record<PanelBlock, { title: string; sub: string }> = {
-  controls: { title: "Controls", sub: "Volume, audio output, quick toggles" },
+  apps: { title: "Apps", sub: "Search, pinned apps & power" },
+  controls: { title: "Controls", sub: "Volume, brightness, audio, Wi-Fi & Bluetooth" },
   notifications: { title: "Notifications", sub: "Live alerts, DND & clear all" },
   calendar: { title: "Calendar", sub: "Month grid & quick navigation" },
+  usage: { title: "AI Usage", sub: "Antigravity, Claude & Codex limits" },
+  tray: { title: "System Tray", sub: "Running background apps" },
+  media: { title: "Now Playing", sub: "Cover art, seek & transport" },
 };
 
-export const ALL_BLOCKS: PanelBlock[] = ["controls", "notifications", "calendar"];
+export const ALL_BLOCKS: PanelBlock[] = [
+  "apps",
+  "controls",
+  "notifications",
+  "calendar",
+  "usage",
+  "tray",
+  "media",
+];
+
+export const MENU_ICON_OPTIONS: { id: MenuButtonIcon; label: string }[] = [
+  { id: "grid", label: "Grid" },
+  { id: "sparkles", label: "Hub" },
+  { id: "sliders", label: "Controls" },
+  { id: "activity", label: "Usage" },
+  { id: "tray", label: "Tray" },
+  { id: "bell", label: "Alerts" },
+  { id: "calendar", label: "Calendar" },
+  { id: "music", label: "Media" },
+  { id: "layers", label: "Layers" },
+];
+
+export const APPS_HUB_LAYOUT: ControlCenterLayoutConfig = {
+  mode: "grid2x2",
+  enabled_blocks: ["apps", "usage", "tray", "notifications"],
+  stack_order: ["apps", "usage", "tray", "notifications"],
+  grid_left: ["apps"],
+  grid_right: ["usage", "tray", "notifications"],
+  grid_third: [],
+};
 
 export const BUILTIN_TILES: { id: string; label: string; desc: string }[] = [
-  { id: "wifi", label: "Wi-Fi", desc: "Status & radio toggle" },
-  { id: "bluetooth", label: "Bluetooth", desc: "Status & async toggle" },
+  { id: "wifi", label: "Wi-Fi", desc: "Networks, scan & radio toggle" },
+  { id: "bluetooth", label: "Bluetooth", desc: "Paired devices, scan & toggle" },
   { id: "night_light", label: "Night Light", desc: "Warm color filter" },
   { id: "focus", label: "Focus / DND", desc: "Silence toasts" },
   { id: "airplane", label: "Airplane Mode", desc: "Wireless radio settings" },
@@ -145,10 +180,10 @@ export function hexWithAlpha(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, alpha))})`;
 }
 
-export function moduleGroup(m: DockModule): number {
+export function moduleGroup(m: DockModule, showPinnedDivider = true): number {
   if (m === "start" || m === "media") return 0;
   if (m === "pinned_apps") return 1;
-  if (m === "open_apps") return 2;
+  if (m === "open_apps") return showPinnedDivider ? 2 : 1;
   return 3;
 }
 

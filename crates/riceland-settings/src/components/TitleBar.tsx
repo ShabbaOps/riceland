@@ -18,7 +18,7 @@ import type { NavTab } from "../lib/studio";
 
 const NAV_ITEMS: [NavTab, string, typeof Palette][] = [
   ["style", "Style", Palette],
-  ["control_center", "Panels", SlidersHorizontal],
+  ["control_center", "Menus", SlidersHorizontal],
   ["displays", "Displays", Monitor],
   ["pinned", "Pinned", Pin],
   ["system", "System", Settings2],

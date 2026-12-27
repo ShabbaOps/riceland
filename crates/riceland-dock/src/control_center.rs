@@ -6,10 +6,23 @@ use std::time::Duration;
 use riceland_core::CustomQuickToggle;
 use windows::core::{w, IUnknown, Interface, GUID, HRESULT, PCWSTR};
 use windows::Devices::Radios::{Radio, RadioKind, RadioState};
+use windows::Win32::Devices::Bluetooth::{
+    BluetoothFindDeviceClose, BluetoothFindFirstDevice, BluetoothFindFirstRadio,
+    BluetoothFindNextDevice, BluetoothFindRadioClose, BluetoothSetServiceState, BLUETOOTH_ADDRESS,
+    BLUETOOTH_ADDRESS_0, BLUETOOTH_DEVICE_INFO, BLUETOOTH_DEVICE_SEARCH_PARAMS,
+    BLUETOOTH_FIND_RADIO_PARAMS, BLUETOOTH_SERVICE_DISABLE, BLUETOOTH_SERVICE_ENABLE,
+};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
     eCommunications, eConsole, eMultimedia, eRender, ERole, IMMDevice, IMMDeviceEnumerator,
     MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+};
+use windows::Win32::NetworkManagement::WiFi::{
+    dot11_BSS_type_infrastructure, wlan_connection_mode_profile, WlanCloseHandle, WlanConnect,
+    WlanDisconnect, WlanEnumInterfaces, WlanFreeMemory, WlanGetAvailableNetworkList,
+    WlanOpenHandle, WlanScan, WLAN_AVAILABLE_NETWORK_CONNECTED, WLAN_AVAILABLE_NETWORK_HAS_PROFILE,
+    WLAN_AVAILABLE_NETWORK_LIST, WLAN_CONNECTION_PARAMETERS, WLAN_INTERFACE_INFO_LIST,
 };
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Com::{
@@ -121,12 +134,6 @@ fn read_device_name(device: &IMMDevice) -> String {
                     CoTaskMemFree(Some(pw.0 as *const c_void));
                     let trimmed = s.trim();
                     if !trimmed.is_empty() {
-                        if let Some(idx) = trimmed.find(" (") {
-                            let head = trimmed[..idx].trim();
-                            if !head.is_empty() {
-                                return head.to_string();
-                            }
-                        }
                         return trimmed.to_string();
                     }
                 }
@@ -616,4 +623,408 @@ pub fn trigger_tile_by_id(
             false
         }
     }
+}
+
+const BT_AUDIO_SINK_GUID: GUID = GUID::from_u128(0x0000110b_0000_1000_8000_00805f9b34fb);
+const BT_HANDSFREE_GUID: GUID = GUID::from_u128(0x0000111e_0000_1000_8000_00805f9b34fb);
+const BT_HID_GUID: GUID = GUID::from_u128(0x00001124_0000_1000_8000_00805f9b34fb);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BluetoothDeviceEntry {
+    pub address: u64,
+    pub name: String,
+    pub connected: bool,
+    pub paired: bool,
+    pub is_audio: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BluetoothListState {
+    pub devices: Vec<BluetoothDeviceEntry>,
+    pub scanning: bool,
+    pub busy_address: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WifiNetworkEntry {
+    pub ssid: String,
+    pub signal: u32,
+    pub secured: bool,
+    pub connected: bool,
+    pub has_profile: bool,
+    pub profile_name: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct WifiListState {
+    pub networks: Vec<WifiNetworkEntry>,
+    pub scanning: bool,
+    pub busy_ssid: Option<String>,
+}
+
+pub fn list_bluetooth_devices(scan: bool) -> Vec<BluetoothDeviceEntry> {
+    let mut out: Vec<BluetoothDeviceEntry> = Vec::new();
+    unsafe {
+        let params = BLUETOOTH_DEVICE_SEARCH_PARAMS {
+            dwSize: std::mem::size_of::<BLUETOOTH_DEVICE_SEARCH_PARAMS>() as u32,
+            fReturnAuthenticated: BOOL(1),
+            fReturnRemembered: BOOL(1),
+            fReturnUnknown: BOOL(if scan { 1 } else { 0 }),
+            fReturnConnected: BOOL(1),
+            fIssueInquiry: BOOL(if scan { 1 } else { 0 }),
+            cTimeoutMultiplier: if scan { 3 } else { 0 },
+            hRadio: HANDLE::default(),
+        };
+        let mut info = BLUETOOTH_DEVICE_INFO {
+            dwSize: std::mem::size_of::<BLUETOOTH_DEVICE_INFO>() as u32,
+            ..Default::default()
+        };
+        if let Ok(find) = BluetoothFindFirstDevice(&params, &mut info) {
+            loop {
+                let len = info
+                    .szName
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(info.szName.len());
+                let name = String::from_utf16_lossy(&info.szName[..len])
+                    .trim()
+                    .to_string();
+                let addr = info.Address.Anonymous.ullLong;
+                if !name.is_empty() && addr != 0 {
+                    let connected = info.fConnected.as_bool();
+                    let paired = info.fAuthenticated.as_bool() || info.fRemembered.as_bool();
+                    let major_class = (info.ulClassofDevice >> 8) & 0x1F;
+                    let is_audio = major_class == 4 || (info.ulClassofDevice & 0x240000) != 0;
+                    if let Some(existing) = out.iter_mut().find(|d| d.address == addr) {
+                        existing.connected |= connected;
+                        existing.paired |= paired;
+                    } else {
+                        out.push(BluetoothDeviceEntry {
+                            address: addr,
+                            name,
+                            connected,
+                            paired,
+                            is_audio,
+                        });
+                    }
+                }
+                info = BLUETOOTH_DEVICE_INFO {
+                    dwSize: std::mem::size_of::<BLUETOOTH_DEVICE_INFO>() as u32,
+                    ..Default::default()
+                };
+                if BluetoothFindNextDevice(find, &mut info).is_err() {
+                    break;
+                }
+            }
+            let _ = BluetoothFindDeviceClose(find);
+        }
+    }
+    out.sort_by(|a, b| {
+        b.connected
+            .cmp(&a.connected)
+            .then_with(|| b.paired.cmp(&a.paired))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    out
+}
+
+pub fn refresh_bluetooth_async(shared: Arc<Mutex<BluetoothListState>>, scan: bool) {
+    if let Ok(mut g) = shared.lock() {
+        if scan && g.scanning {
+            return;
+        }
+        if scan {
+            g.scanning = true;
+        }
+    }
+    if scan {
+        post_to_controller(WM_APP_WIDGETS_UPDATED);
+    }
+    std::thread::spawn(move || {
+        let devices = list_bluetooth_devices(scan);
+        if let Ok(mut g) = shared.lock() {
+            g.devices = devices;
+            if scan {
+                g.scanning = false;
+            }
+        }
+        post_to_controller(WM_APP_WIDGETS_UPDATED);
+    });
+}
+
+pub fn toggle_bluetooth_device_async(
+    dev: BluetoothDeviceEntry,
+    shared: Arc<Mutex<BluetoothListState>>,
+) {
+    if !dev.paired {
+        launch_app("ms-settings:bluetooth", "");
+        return;
+    }
+    if let Ok(mut g) = shared.lock() {
+        if g.busy_address == Some(dev.address) {
+            return;
+        }
+        g.busy_address = Some(dev.address);
+    }
+    post_to_controller(WM_APP_WIDGETS_UPDATED);
+    std::thread::spawn(move || {
+        unsafe {
+            let radio_params = BLUETOOTH_FIND_RADIO_PARAMS {
+                dwSize: std::mem::size_of::<BLUETOOTH_FIND_RADIO_PARAMS>() as u32,
+            };
+            let mut hradio = HANDLE::default();
+            if let Ok(find) = BluetoothFindFirstRadio(&radio_params, &mut hradio) {
+                let mut dev_info = BLUETOOTH_DEVICE_INFO {
+                    dwSize: std::mem::size_of::<BLUETOOTH_DEVICE_INFO>() as u32,
+                    Address: BLUETOOTH_ADDRESS {
+                        Anonymous: BLUETOOTH_ADDRESS_0 {
+                            ullLong: dev.address,
+                        },
+                    },
+                    ..Default::default()
+                };
+                let target_flag = if dev.connected {
+                    BLUETOOTH_SERVICE_DISABLE
+                } else {
+                    BLUETOOTH_SERVICE_ENABLE
+                };
+                if dev.is_audio {
+                    if !dev.connected {
+                        let _ = BluetoothSetServiceState(
+                            hradio,
+                            &dev_info,
+                            &BT_AUDIO_SINK_GUID,
+                            BLUETOOTH_SERVICE_DISABLE,
+                        );
+                        let _ = BluetoothSetServiceState(
+                            hradio,
+                            &dev_info,
+                            &BT_HANDSFREE_GUID,
+                            BLUETOOTH_SERVICE_DISABLE,
+                        );
+                        std::thread::sleep(Duration::from_millis(250));
+                    }
+                    let _ = BluetoothSetServiceState(
+                        hradio,
+                        &dev_info,
+                        &BT_AUDIO_SINK_GUID,
+                        target_flag,
+                    );
+                    let _ = BluetoothSetServiceState(
+                        hradio,
+                        &dev_info,
+                        &BT_HANDSFREE_GUID,
+                        target_flag,
+                    );
+                } else {
+                    let _ = BluetoothSetServiceState(hradio, &dev_info, &BT_HID_GUID, target_flag);
+                }
+                let _ = &mut dev_info;
+                let _ = CloseHandle(hradio);
+                let _ = BluetoothFindRadioClose(find);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(650));
+        let updated = list_bluetooth_devices(false);
+        if let Ok(mut g) = shared.lock() {
+            g.devices = updated;
+            g.busy_address = None;
+        }
+        post_to_controller(WM_APP_WIDGETS_UPDATED);
+    });
+}
+
+pub fn list_wifi_networks() -> Vec<WifiNetworkEntry> {
+    let mut out: Vec<WifiNetworkEntry> = Vec::new();
+    unsafe {
+        let mut neg_ver = 0u32;
+        let mut client = HANDLE::default();
+        if WlanOpenHandle(2, None, &mut neg_ver, &mut client) != 0 {
+            return out;
+        }
+        let mut if_list_ptr: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
+        if WlanEnumInterfaces(client, None, &mut if_list_ptr) == 0 && !if_list_ptr.is_null() {
+            let count = (*if_list_ptr).dwNumberOfItems as usize;
+            let ifaces = std::slice::from_raw_parts((*if_list_ptr).InterfaceInfo.as_ptr(), count);
+            for iface in ifaces {
+                let mut net_list_ptr: *mut WLAN_AVAILABLE_NETWORK_LIST = std::ptr::null_mut();
+                if WlanGetAvailableNetworkList(
+                    client,
+                    &iface.InterfaceGuid,
+                    0,
+                    None,
+                    &mut net_list_ptr,
+                ) == 0
+                    && !net_list_ptr.is_null()
+                {
+                    let ncount = (*net_list_ptr).dwNumberOfItems as usize;
+                    let nets = std::slice::from_raw_parts((*net_list_ptr).Network.as_ptr(), ncount);
+                    for net in nets {
+                        let slen =
+                            (net.dot11Ssid.uSSIDLength as usize).min(net.dot11Ssid.ucSSID.len());
+                        if slen == 0 {
+                            continue;
+                        }
+                        let ssid = String::from_utf8_lossy(&net.dot11Ssid.ucSSID[..slen])
+                            .trim()
+                            .to_string();
+                        if ssid.is_empty() {
+                            continue;
+                        }
+                        let plen = net
+                            .strProfileName
+                            .iter()
+                            .position(|&c| c == 0)
+                            .unwrap_or(net.strProfileName.len());
+                        let profile_name = String::from_utf16_lossy(&net.strProfileName[..plen])
+                            .trim()
+                            .to_string();
+                        let connected = (net.dwFlags & WLAN_AVAILABLE_NETWORK_CONNECTED) != 0;
+                        let has_profile = (net.dwFlags & WLAN_AVAILABLE_NETWORK_HAS_PROFILE) != 0
+                            && !profile_name.is_empty();
+                        let secured = net.bSecurityEnabled.as_bool();
+                        let signal = net.wlanSignalQuality;
+
+                        if let Some(existing) = out.iter_mut().find(|e| e.ssid == ssid) {
+                            if connected {
+                                existing.connected = true;
+                            }
+                            if has_profile && !existing.has_profile {
+                                existing.has_profile = true;
+                                existing.profile_name = profile_name;
+                            }
+                            if signal > existing.signal {
+                                existing.signal = signal;
+                            }
+                        } else {
+                            out.push(WifiNetworkEntry {
+                                ssid,
+                                signal,
+                                secured,
+                                connected,
+                                has_profile,
+                                profile_name,
+                            });
+                        }
+                    }
+                    WlanFreeMemory(net_list_ptr as *const c_void);
+                }
+            }
+            WlanFreeMemory(if_list_ptr as *const c_void);
+        }
+        let _ = WlanCloseHandle(client, None);
+    }
+    out.sort_by(|a, b| {
+        b.connected
+            .cmp(&a.connected)
+            .then_with(|| b.has_profile.cmp(&a.has_profile))
+            .then_with(|| b.signal.cmp(&a.signal))
+            .then_with(|| a.ssid.to_lowercase().cmp(&b.ssid.to_lowercase()))
+    });
+    out
+}
+
+pub fn refresh_wifi_async(shared: Arc<Mutex<WifiListState>>, scan: bool) {
+    if let Ok(mut g) = shared.lock() {
+        if scan && g.scanning {
+            return;
+        }
+        if scan {
+            g.scanning = true;
+        }
+    }
+    if scan {
+        post_to_controller(WM_APP_WIDGETS_UPDATED);
+    }
+    std::thread::spawn(move || {
+        if scan {
+            unsafe {
+                let mut neg_ver = 0u32;
+                let mut client = HANDLE::default();
+                if WlanOpenHandle(2, None, &mut neg_ver, &mut client) == 0 {
+                    let mut if_list_ptr: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
+                    if WlanEnumInterfaces(client, None, &mut if_list_ptr) == 0
+                        && !if_list_ptr.is_null()
+                    {
+                        let count = (*if_list_ptr).dwNumberOfItems as usize;
+                        let ifaces = std::slice::from_raw_parts(
+                            (*if_list_ptr).InterfaceInfo.as_ptr(),
+                            count,
+                        );
+                        for iface in ifaces {
+                            let _ = WlanScan(client, &iface.InterfaceGuid, None, None, None);
+                        }
+                        WlanFreeMemory(if_list_ptr as *const c_void);
+                    }
+                    let _ = WlanCloseHandle(client, None);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1400));
+        }
+        let networks = list_wifi_networks();
+        if let Ok(mut g) = shared.lock() {
+            g.networks = networks;
+            if scan {
+                g.scanning = false;
+            }
+        }
+        post_to_controller(WM_APP_WIDGETS_UPDATED);
+    });
+}
+
+pub fn toggle_wifi_network_async(net: WifiNetworkEntry, shared: Arc<Mutex<WifiListState>>) {
+    if !net.connected && !net.has_profile {
+        launch_app("ms-settings:network-wifi", "");
+        return;
+    }
+    if let Ok(mut g) = shared.lock() {
+        if g.busy_ssid.as_deref() == Some(net.ssid.as_str()) {
+            return;
+        }
+        g.busy_ssid = Some(net.ssid.clone());
+    }
+    post_to_controller(WM_APP_WIDGETS_UPDATED);
+    std::thread::spawn(move || {
+        unsafe {
+            let mut neg_ver = 0u32;
+            let mut client = HANDLE::default();
+            if WlanOpenHandle(2, None, &mut neg_ver, &mut client) == 0 {
+                let mut if_list_ptr: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
+                if WlanEnumInterfaces(client, None, &mut if_list_ptr) == 0 && !if_list_ptr.is_null()
+                {
+                    let count = (*if_list_ptr).dwNumberOfItems as usize;
+                    let ifaces =
+                        std::slice::from_raw_parts((*if_list_ptr).InterfaceInfo.as_ptr(), count);
+                    if let Some(iface) = ifaces.first() {
+                        if net.connected {
+                            let _ = WlanDisconnect(client, &iface.InterfaceGuid, None);
+                        } else {
+                            let wide_profile: Vec<u16> = OsStr::new(&net.profile_name)
+                                .encode_wide()
+                                .chain(std::iter::once(0))
+                                .collect();
+                            let params = WLAN_CONNECTION_PARAMETERS {
+                                wlanConnectionMode: wlan_connection_mode_profile,
+                                strProfile: PCWSTR(wide_profile.as_ptr()),
+                                pDot11Ssid: std::ptr::null_mut(),
+                                pDesiredBssidList: std::ptr::null_mut(),
+                                dot11BssType: dot11_BSS_type_infrastructure,
+                                dwFlags: 0,
+                            };
+                            let _ = WlanConnect(client, &iface.InterfaceGuid, &params, None);
+                        }
+                    }
+                    WlanFreeMemory(if_list_ptr as *const c_void);
+                }
+                let _ = WlanCloseHandle(client, None);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(900));
+        let updated = list_wifi_networks();
+        if let Ok(mut g) = shared.lock() {
+            g.networks = updated;
+            g.busy_ssid = None;
+        }
+        post_to_controller(WM_APP_WIDGETS_UPDATED);
+    });
 }

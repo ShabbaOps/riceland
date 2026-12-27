@@ -30,6 +30,9 @@ pub enum ContextMenuIcon {
     Taskbar,
     Refresh,
     Power,
+    Lock,
+    Sleep,
+    Trash,
     Close,
     Tray,
 }
@@ -798,6 +801,145 @@ unsafe fn draw_menu_icon(
                 1.6,
                 stroke,
             );
+        }
+        ContextMenuIcon::Lock => {
+            rt.DrawRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: cx - 4.4,
+                        top: cy - 0.8,
+                        right: cx + 4.4,
+                        bottom: cy + 5.2,
+                    },
+                    radiusX: 1.5,
+                    radiusY: 1.5,
+                },
+                brush,
+                1.45,
+                None,
+            );
+            if let Ok(geom) = factory.CreatePathGeometry() {
+                if let Ok(sink) = geom.Open() {
+                    sink.BeginFigure(
+                        D2D_POINT_2F {
+                            x: cx - 2.6,
+                            y: cy - 0.8,
+                        },
+                        D2D1_FIGURE_BEGIN_HOLLOW,
+                    );
+                    sink.AddLine(D2D_POINT_2F {
+                        x: cx - 2.6,
+                        y: cy - 3.0,
+                    });
+                    sink.AddArc(&D2D1_ARC_SEGMENT {
+                        point: D2D_POINT_2F {
+                            x: cx + 2.6,
+                            y: cy - 3.0,
+                        },
+                        size: D2D_SIZE_F {
+                            width: 2.6,
+                            height: 2.4,
+                        },
+                        rotationAngle: 0.0,
+                        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                        arcSize: windows::Win32::Graphics::Direct2D::D2D1_ARC_SIZE_SMALL,
+                    });
+                    sink.AddLine(D2D_POINT_2F {
+                        x: cx + 2.6,
+                        y: cy - 0.8,
+                    });
+                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                    let _ = sink.Close();
+                    rt.DrawGeometry(&geom, brush, 1.45, stroke);
+                }
+            }
+        }
+        ContextMenuIcon::Sleep => {
+            if let Ok(geom) = factory.CreatePathGeometry() {
+                if let Ok(sink) = geom.Open() {
+                    sink.BeginFigure(
+                        D2D_POINT_2F {
+                            x: cx + 3.6,
+                            y: cy + 1.8,
+                        },
+                        D2D1_FIGURE_BEGIN_HOLLOW,
+                    );
+                    sink.AddArc(&D2D1_ARC_SEGMENT {
+                        point: D2D_POINT_2F {
+                            x: cx - 0.6,
+                            y: cy - 4.8,
+                        },
+                        size: D2D_SIZE_F {
+                            width: 4.8,
+                            height: 4.8,
+                        },
+                        rotationAngle: 0.0,
+                        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                        arcSize: D2D1_ARC_SIZE_LARGE,
+                    });
+                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                    let _ = sink.Close();
+                    rt.DrawGeometry(&geom, brush, 1.5, stroke);
+                }
+            }
+        }
+        ContextMenuIcon::Trash => {
+            rt.DrawLine(
+                D2D_POINT_2F {
+                    x: cx - 5.2,
+                    y: cy - 3.4,
+                },
+                D2D_POINT_2F {
+                    x: cx + 5.2,
+                    y: cy - 3.4,
+                },
+                brush,
+                1.4,
+                stroke,
+            );
+            rt.DrawLine(
+                D2D_POINT_2F {
+                    x: cx - 2.0,
+                    y: cy - 5.2,
+                },
+                D2D_POINT_2F {
+                    x: cx + 2.0,
+                    y: cy - 5.2,
+                },
+                brush,
+                1.4,
+                stroke,
+            );
+            rt.DrawRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: cx - 3.8,
+                        top: cy - 3.0,
+                        right: cx + 3.8,
+                        bottom: cy + 5.0,
+                    },
+                    radiusX: 1.2,
+                    radiusY: 1.2,
+                },
+                brush,
+                1.35,
+                None,
+            );
+            for dx in [-1.4f32, 1.4] {
+                rt.DrawLine(
+                    D2D_POINT_2F {
+                        x: cx + dx,
+                        y: cy - 1.0,
+                    },
+                    D2D_POINT_2F {
+                        x: cx + dx,
+                        y: cy + 3.0,
+                    },
+                    brush,
+                    1.2,
+                    stroke,
+                );
+            }
         }
         ContextMenuIcon::Close => {
             rt.DrawLine(

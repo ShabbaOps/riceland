@@ -149,7 +149,11 @@ fn get_snapshot() -> SystemSnapshot {
 }
 
 #[tauri::command]
-fn save_config(config: Config) -> Result<(), String> {
+fn save_config(mut config: Config, from_json: Option<bool>) -> Result<(), String> {
+    if !from_json.unwrap_or(false) {
+        let on_disk = Config::load_or_create();
+        config.start_menu.pinned_apps = on_disk.start_menu.pinned_apps;
+    }
     config.save()?;
     if !notify_running_dock() && config.enabled {
         spawn_dock_exe(false);

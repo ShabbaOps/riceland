@@ -8,13 +8,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use riceland_core::{
-    ColorRgba, Config, EffectiveSettings, PinnedApp, UsageBudgetsConfig, VisualizerDisplayMode,
-    WindowsTaskbarSettings,
+    ColorRgba, Config, ControlCenterLayoutConfig, EffectiveSettings, PanelBlock, PinnedApp,
+    UsageBudgetsConfig, VisualizerDisplayMode, WindowsTaskbarSettings,
 };
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
-use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, CreateRoundRectRgn, EndPaint, SetWindowRgn, PAINTSTRUCT,
+};
 use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
@@ -29,28 +31,30 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos,
-    GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindowVisible, KillTimer,
-    LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx,
-    CS_HREDRAW, CS_VREDRAW, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE,
+    GetForegroundWindow, GetWindowRect, IsIconic, IsWindowVisible, KillTimer, LoadCursorW,
+    PostMessageW, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetTimer, SetWindowPos,
+    SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, CS_HREDRAW, CS_VREDRAW,
+    EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE,
     EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
-    EVENT_SYSTEM_MINIMIZESTART, GWL_EXSTYLE, HHOOK, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST,
-    IDC_ARROW, KBDLLHOOKSTRUCT, LLKHF_INJECTED, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
-    SW_RESTORE, SW_SHOWNORMAL, WA_INACTIVE, WH_KEYBOARD_LL, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND,
-    WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
-    WM_PAINT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    EVENT_SYSTEM_MINIMIZESTART, HHOOK, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW,
+    KBDLLHOOKSTRUCT, LLKHF_INJECTED, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE,
+    SW_SHOWNORMAL, WA_INACTIVE, WH_KEYBOARD_LL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETTINGCHANGE,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
+use crate::brightness::{BrightnessController, BrightnessState};
 use crate::context_menu::{ContextMenuEntry, ContextMenuIcon, ContextMenuItem, ContextMenuSurface};
 
 use crate::control_center::{
-    adjust_volume_delta, list_audio_output_devices, read_audio_state, refresh_system_status_async,
-    set_default_audio_output, set_master_volume, tile_is_async_toggle, toggle_mute,
-    trigger_tile_by_id, AudioOutputDevice, AudioState, SystemControlStatus,
+    adjust_volume_delta, list_audio_output_devices, read_audio_state, refresh_bluetooth_async,
+    refresh_system_status_async, refresh_wifi_async, set_default_audio_output, set_master_volume,
+    tile_is_async_toggle, toggle_bluetooth_device_async, toggle_mute, toggle_wifi_network_async,
+    trigger_tile_by_id, AudioOutputDevice, AudioState, BluetoothListState, SystemControlStatus,
+    WifiListState,
 };
 use crate::events::{
     clear_controller_hwnd, post_to_controller, set_controller_hwnd, WM_APP_CONFIG_CHANGED,
@@ -72,8 +76,8 @@ use crate::renderer::{
     DockLayoutMetrics, DockSurface, HoverWidget, TrayPopoverSurface, UsagePopoverSurface,
 };
 use crate::start_menu::{
-    execute_power_action, filter_start_apps, index_start_menu_apps, launch_start_app, PowerAction,
-    StartAppEntry,
+    execute_power_action, filter_start_apps, index_start_menu_apps, launch_start_app,
+    uninstall_start_app, PowerAction, StartAppEntry, StartEntryKind,
 };
 use crate::taskbar::{
     any_native_taskbar_visible, expand_work_areas_to_fullscreen, hide_native_taskbars,
@@ -87,7 +91,10 @@ use crate::tray_apps::{
     activate_tray_app, collect_running_tray_apps, open_native_tray_focus, terminate_tray_app,
     TrayAppItem,
 };
-use crate::unified_ui::{compute_unified_layout, UnifiedCenterSurface, UnifiedLayout};
+use crate::unified_ui::{
+    compute_unified_layout, ControlsSubView, UnifiedCenterSurface, UnifiedLayout,
+    UnifiedRenderInput,
+};
 use crate::updater::start_auto_updater;
 use crate::usage::{start_usage_poller, ToolUsage};
 use crate::visualizer::{
@@ -113,6 +120,7 @@ const TIMER_TASKBAR_GUARD: usize = 6;
 const TIMER_MEDIA_TICK: usize = 7;
 const TIMER_VIZ: usize = 8;
 const TIMER_UNIFIED_ANIM: usize = 9;
+const PREVIEW_HOVER_DELAY_MS: u64 = 380;
 
 const CTX_FOCUS: u32 = 2001;
 const CTX_NEW_INSTANCE: u32 = 2002;
@@ -146,6 +154,7 @@ const CTX_OPEN_DEVICE_MGR: u32 = 2029;
 const CTX_OPEN_DISK_MGR: u32 = 2030;
 const CTX_OPEN_NETWORK_SETTINGS: u32 = 2031;
 const CTX_OPEN_RUN: u32 = 2032;
+const CTX_OPEN_CUSTOM_MENU: u32 = 2033;
 
 const TRAY_CTX_OPEN: u32 = 3001;
 const TRAY_CTX_KILL: u32 = 3002;
@@ -154,6 +163,12 @@ const TRAY_CTX_NATIVE: u32 = 3003;
 const START_CTX_OPEN: u32 = 4001;
 const START_CTX_PIN_START: u32 = 4002;
 const START_CTX_PIN_DOCK: u32 = 4003;
+const START_CTX_UNINSTALL: u32 = 4004;
+
+const POWER_CTX_LOCK: u32 = 5001;
+const POWER_CTX_SLEEP: u32 = 5002;
+const POWER_CTX_RESTART: u32 = 5003;
+const POWER_CTX_SHUTDOWN: u32 = 5004;
 
 static WIN_KEY_REPLACE_ENABLED: AtomicBool = AtomicBool::new(true);
 static WIN_KEY_DOWN: AtomicBool = AtomicBool::new(false);
@@ -164,6 +179,7 @@ enum ContextMenuTarget {
     Dock {
         dock_key: isize,
         hit_item: Option<DockItem>,
+        custom_menu_id: Option<String>,
     },
     StartApp {
         app: StartAppEntry,
@@ -172,6 +188,7 @@ enum ContextMenuTarget {
     TrayApp {
         item: TrayAppItem,
     },
+    PowerMenu,
 }
 
 struct ContextMenuPopup {
@@ -244,8 +261,6 @@ struct StartMenuPopup {
     confirm_power: Option<PowerAction>,
     last_deactivated: Option<Instant>,
     scale: f32,
-    last_w_px: i32,
-    last_h_px: i32,
 }
 
 struct UnifiedCenterPopup {
@@ -253,18 +268,29 @@ struct UnifiedCenterPopup {
     surface: Option<UnifiedCenterSurface>,
     visible: bool,
     owner_dock_key: Option<isize>,
+    active_menu_id: String,
+    focus_dismiss: bool,
+    last_deactivated: Option<Instant>,
     audio: AudioState,
     audio_devices: Vec<AudioOutputDevice>,
-    audio_picker_open: bool,
-    audio_scroll_offset: usize,
-    hover_audio_device: Option<String>,
+    subview: ControlsSubView,
+    subview_scroll: usize,
+    hover_subview_key: Option<String>,
     dragging_volume: bool,
+    dragging_brightness: Option<String>,
     hover_tile: Option<String>,
     pending_tiles: HashMap<String, Instant>,
     pressed_tile: Option<(String, Instant)>,
     layout: UnifiedLayout,
     scroll_offset: usize,
     month_offset: i32,
+    apps_query: String,
+    apps_scroll: usize,
+    apps_selected: usize,
+    apps_hover_power: Option<PowerAction>,
+    apps_confirm_power: Option<PowerAction>,
+    tray_items: Vec<TrayAppItem>,
+    tray_hover: Option<usize>,
     scale: f32,
     last_w_px: i32,
     last_h_px: i32,
@@ -291,6 +317,7 @@ struct WindowPreviewPopup {
     windows: Vec<TrackedWindow>,
     hover: PreviewHit,
     tracking_mouse: bool,
+    pending_target: Option<(isize, String, Instant)>,
     hide_deadline: Option<Instant>,
     scale: f32,
     w_dip: f32,
@@ -336,8 +363,9 @@ pub(crate) struct DockInstance {
     canvas_w_px: i32,
     canvas_h_px: i32,
     visible_client_rect: RECT,
+    last_rgn_rect: RECT,
+    last_rgn_rad: i32,
     visible_on_screen: bool,
-    click_through: bool,
     is_expanded: bool,
     expand_progress: f32,
     has_fullscreen_app: bool,
@@ -370,6 +398,9 @@ pub struct AppState {
     start_apps: Arc<Mutex<Vec<StartAppEntry>>>,
     start_apps_indexed_at: Instant,
     system_status: Arc<Mutex<SystemControlStatus>>,
+    brightness: BrightnessController,
+    bt_state: Arc<Mutex<BluetoothListState>>,
+    wifi_state: Arc<Mutex<WifiListState>>,
     viz_state: Arc<Mutex<SpectrumState>>,
     viz_enabled: Arc<AtomicBool>,
     auto_update_enabled: Arc<AtomicBool>,
@@ -379,7 +410,6 @@ pub struct AppState {
     pub event_hooks: Vec<HWINEVENTHOOK>,
     pub anim_running: bool,
     pub last_anim_tick: Instant,
-    pub last_cursor_pos: POINT,
     pub self_save_until: Option<Instant>,
     pub menu_open: bool,
     pub media_state: Arc<Mutex<MediaState>>,
@@ -404,6 +434,9 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
     let notif_state = Arc::new(Mutex::new(NotificationState::default()));
     let start_apps = Arc::new(Mutex::new(Vec::new()));
     let system_status = Arc::new(Mutex::new(SystemControlStatus::default()));
+    let brightness = BrightnessController::new();
+    let bt_state = Arc::new(Mutex::new(BluetoothListState::default()));
+    let wifi_state = Arc::new(Mutex::new(WifiListState::default()));
     let viz_state = Arc::new(Mutex::new(SpectrumState::default()));
     let viz_enabled = Arc::new(AtomicBool::new(
         config.enabled && config.layout.show_visualizer,
@@ -432,6 +465,7 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
         post_to_controller(WM_APP_TRIM_RAM);
     });
     refresh_system_status_async(system_status.clone());
+    brightness.refresh_async();
 
     unsafe {
         let hinstance = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
@@ -565,13 +599,28 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             confirm_power: None,
             last_deactivated: None,
             scale: 1.0,
-            last_w_px: 0,
-            last_h_px: 0,
         });
 
-        let init_unified_layout = compute_unified_layout(&config, &[], false, 0);
+        let init_bt = BluetoothListState::default();
+        let init_wifi = WifiListState::default();
+        let init_brightness = BrightnessState::default();
+        let init_unified_layout = compute_unified_layout(
+            &config,
+            &config.control_center.layout,
+            &[],
+            &init_brightness,
+            &init_bt,
+            &init_wifi,
+            ControlsSubView::Main,
+            0,
+            &[],
+            0,
+            false,
+            0,
+            &[],
+        );
         let unified_center = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             w!("RicelandUnifiedCenterClass"),
             w!("Riceland Control & Notifications"),
             WS_POPUP,
@@ -590,18 +639,29 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             surface: None,
             visible: false,
             owner_dock_key: None,
+            active_menu_id: "clock".into(),
+            focus_dismiss: false,
+            last_deactivated: None,
             audio: AudioState::default(),
             audio_devices: Vec::new(),
-            audio_picker_open: false,
-            audio_scroll_offset: 0,
-            hover_audio_device: None,
+            subview: ControlsSubView::Main,
+            subview_scroll: 0,
+            hover_subview_key: None,
             dragging_volume: false,
+            dragging_brightness: None,
             hover_tile: None,
             pending_tiles: HashMap::new(),
             pressed_tile: None,
             layout: init_unified_layout,
             scroll_offset: 0,
             month_offset: 0,
+            apps_query: String::new(),
+            apps_scroll: 0,
+            apps_selected: 0,
+            apps_hover_power: None,
+            apps_confirm_power: None,
+            tray_items: Vec::new(),
+            tray_hover: None,
             scale: 1.0,
             last_w_px: 0,
             last_h_px: 0,
@@ -658,6 +718,7 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             windows: Vec::new(),
             hover: PreviewHit::None,
             tracking_mouse: false,
+            pending_target: None,
             hide_deadline: None,
             scale: 1.0,
             w_dip: 224.0,
@@ -783,6 +844,9 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             start_apps,
             start_apps_indexed_at: Instant::now(),
             system_status,
+            brightness,
+            bt_state,
+            wifi_state,
             viz_state: viz_state.clone(),
             viz_enabled: viz_enabled.clone(),
             auto_update_enabled: auto_update_enabled.clone(),
@@ -792,10 +856,6 @@ pub fn init_and_create_controller() -> Result<HWND, String> {
             event_hooks: hooks,
             anim_running: false,
             last_anim_tick: Instant::now(),
-            last_cursor_pos: POINT {
-                x: -99999,
-                y: -99999,
-            },
             self_save_until: None,
             menu_open: false,
             media_state: media_state.clone(),
@@ -959,6 +1019,32 @@ impl AppState {
             .unwrap_or_default()
     }
 
+    fn current_bt(&self) -> BluetoothListState {
+        self.bt_state.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    fn current_wifi(&self) -> WifiListState {
+        self.wifi_state
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    fn layout_for_menu_id(&self, menu_id: &str) -> ControlCenterLayoutConfig {
+        if menu_id == "start" {
+            self.config.start_menu.layout.clone()
+        } else if menu_id == "clock" {
+            self.config.control_center.layout.clone()
+        } else {
+            self.config
+                .dock_menus
+                .iter()
+                .find(|m| m.id == menu_id)
+                .map(|m| m.layout.clone())
+                .unwrap_or_else(ControlCenterLayoutConfig::default)
+        }
+    }
+
     fn active_panel_for(&self, dock_key: isize) -> ActivePanel {
         if self
             .start_menu
@@ -988,13 +1074,25 @@ impl AppState {
             .unwrap_or(false)
         {
             ActivePanel::Tray
-        } else if self
+        } else if let Some(uc) = self
             .unified_center
             .as_ref()
-            .map(|p| p.visible && p.owner_dock_key == Some(dock_key))
-            .unwrap_or(false)
+            .filter(|p| p.visible && p.owner_dock_key == Some(dock_key))
         {
-            ActivePanel::UnifiedCenter
+            if uc.active_menu_id == "start" {
+                ActivePanel::Start
+            } else if uc.active_menu_id == "clock" {
+                ActivePanel::UnifiedCenter
+            } else if let Some(idx) = self
+                .config
+                .dock_menus
+                .iter()
+                .position(|m| m.id == uc.active_menu_id)
+            {
+                ActivePanel::CustomMenu(idx)
+            } else {
+                ActivePanel::UnifiedCenter
+            }
         } else {
             ActivePanel::None
         }
@@ -1057,6 +1155,13 @@ impl AppState {
                 if sm.visible {
                     unsafe {
                         let _ = SetForegroundWindow(sm.hwnd);
+                    }
+                }
+            }
+            if let Some(uc) = self.unified_center.as_ref() {
+                if uc.visible && uc.focus_dismiss {
+                    unsafe {
+                        let _ = SetForegroundWindow(uc.hwnd);
                     }
                 }
             }
@@ -1164,6 +1269,7 @@ impl AppState {
     fn hide_window_preview(&mut self) {
         if let Some(wp) = self.window_preview.as_mut() {
             wp.hide_deadline = None;
+            wp.pending_target = None;
             if wp.visible {
                 wp.visible = false;
                 wp.item_key.clear();
@@ -1213,12 +1319,36 @@ impl AppState {
 
         let Some((mon, anchor_x_px, dock_y_px, item_key, windows)) = target else {
             if let Some(wp) = self.window_preview.as_mut() {
+                wp.pending_target = None;
                 if wp.visible && wp.hide_deadline.is_none() {
                     wp.hide_deadline = Some(Instant::now() + Duration::from_millis(220));
                 }
             }
             return;
         };
+
+        if let Some(wp) = self.window_preview.as_mut() {
+            if !wp.visible {
+                let now = Instant::now();
+                let ready = match &wp.pending_target {
+                    Some((p_dock, p_key, show_at)) if *p_dock == dock_key && p_key == &item_key => {
+                        now >= *show_at
+                    }
+                    _ => {
+                        wp.pending_target = Some((
+                            dock_key,
+                            item_key.clone(),
+                            now + Duration::from_millis(PREVIEW_HOVER_DELAY_MS),
+                        ));
+                        false
+                    }
+                };
+                if !ready {
+                    return;
+                }
+            }
+            wp.pending_target = None;
+        }
 
         let scale = mon.scale;
         let (w_dip, h_dip) = WindowPreviewSurface::compute_size_dip(windows.len());
@@ -1562,15 +1692,22 @@ impl AppState {
         let prev = self.unified_center.as_mut().and_then(|uc| {
             if uc.visible {
                 uc.visible = false;
+                uc.focus_dismiss = false;
                 uc.dragging_volume = false;
                 uc.hover_tile = None;
-                uc.hover_audio_device = None;
-                uc.audio_picker_open = false;
-                uc.audio_scroll_offset = 0;
+                uc.hover_subview_key = None;
+                uc.subview = ControlsSubView::Main;
+                uc.subview_scroll = 0;
                 uc.pending_tiles.clear();
                 uc.pressed_tile = None;
                 uc.scroll_offset = 0;
                 uc.month_offset = 0;
+                uc.apps_query.clear();
+                uc.apps_scroll = 0;
+                uc.apps_selected = 0;
+                uc.apps_hover_power = None;
+                uc.apps_confirm_power = None;
+                uc.tray_hover = None;
                 uc.surface = None;
                 unsafe {
                     let _ = ShowWindow(uc.hwnd, SW_HIDE);
@@ -1650,42 +1787,55 @@ impl AppState {
     }
 
     fn toggle_start_menu_for_dock(&mut self, dock_key: isize) {
+        self.open_unified_menu(dock_key, "start");
+    }
+
+    fn toggle_custom_menu_for_dock(&mut self, dock_key: isize, menu_id: &str) {
+        self.open_unified_menu(dock_key, menu_id);
+    }
+
+    fn open_unified_menu(&mut self, dock_key: isize, menu_id: &str) {
         let already = self
-            .start_menu
+            .unified_center
             .as_ref()
-            .map(|s| s.visible && s.owner_dock_key == Some(dock_key))
+            .map(|uc| {
+                uc.visible && uc.owner_dock_key == Some(dock_key) && uc.active_menu_id == menu_id
+            })
             .unwrap_or(false);
         let just_dismissed = self
-            .start_menu
+            .unified_center
             .as_mut()
-            .and_then(|s| s.last_deactivated.take())
+            .and_then(|uc| {
+                if uc.active_menu_id == menu_id {
+                    uc.last_deactivated.take()
+                } else {
+                    None
+                }
+            })
             .is_some_and(|t| t.elapsed() < Duration::from_millis(260));
         self.hide_all_popovers();
         if already || just_dismissed {
             return;
         }
 
-        let mon = match self.docks.get_mut(&dock_key) {
-            Some(dock) => {
+        let layout_cfg = self.layout_for_menu_id(menu_id);
+        if layout_cfg.enabled_blocks.is_empty() {
+            return;
+        }
+
+        if menu_id == "start" {
+            if let Some(dock) = self.docks.get_mut(&dock_key) {
                 dock.is_expanded = true;
                 dock.collapse_deadline = None;
-                dock.monitor.clone()
             }
-            None => return,
-        };
-        self.ensure_anim_timer();
+            self.ensure_anim_timer();
+        }
 
-        let scale = mon.scale;
-        let w_px = (StartMenuSurface::W_DIP * scale).round() as i32;
-        let h_px = (StartMenuSurface::H_DIP * scale).round() as i32;
-        let x_px = mon.rect.left + (mon.width() - w_px) / 2;
-        let gap_px = (10.0 * scale).round() as i32;
-        let margin_px = (self.config.layout.margin_bottom as f32 * scale).round() as i32;
-        let dock_h_px = (self.config.layout.height.max(36) as f32 * scale).round() as i32;
-        let anchor_y = mon.rect.bottom - margin_px - dock_h_px;
-        let y_px = (anchor_y - h_px - gap_px).max(mon.rect.top + 8);
+        let has_controls = layout_cfg.enabled_blocks.contains(&PanelBlock::Controls);
+        let has_apps = layout_cfg.enabled_blocks.contains(&PanelBlock::Apps);
+        let has_tray = layout_cfg.enabled_blocks.contains(&PanelBlock::Tray);
 
-        if self.start_apps_indexed_at.elapsed() > Duration::from_secs(30) {
+        if has_apps && self.start_apps_indexed_at.elapsed() > Duration::from_secs(30) {
             self.start_apps_indexed_at = Instant::now();
             let start_apps_bg = self.start_apps.clone();
             std::thread::spawn(move || {
@@ -1702,50 +1852,54 @@ impl AppState {
                 unsafe {
                     windows::Win32::System::Com::CoUninitialize();
                 }
+                post_to_controller(WM_APP_WIDGETS_UPDATED);
             });
         }
 
-        if let Some(sm) = self.start_menu.as_mut() {
-            let size_changed = w_px != sm.last_w_px || h_px != sm.last_h_px;
-            sm.owner_dock_key = Some(dock_key);
-            sm.query.clear();
-            sm.scroll_offset = 0;
-            sm.selected_index = 0;
-            sm.confirm_power = None;
-            sm.scale = scale;
-
-            unsafe {
-                let _ = SetWindowPos(
-                    sm.hwnd,
-                    HWND_TOPMOST,
-                    x_px,
-                    y_px,
-                    w_px,
-                    h_px,
-                    SWP_SHOWWINDOW,
-                );
-                let _ = SetForegroundWindow(sm.hwnd);
-            }
-            if size_changed || !sm.visible {
-                sm.last_w_px = w_px;
-                sm.last_h_px = h_px;
-                apply_window_backdrop(sm.hwnd, w_px, h_px, (10.0 * scale).round() as i32);
-                if let Some(surf) = sm.surface.as_mut() {
-                    surf.resize(w_px.max(1) as u32, h_px.max(1) as u32, mon.dpi);
-                } else {
-                    sm.surface = StartMenuSurface::new(
-                        &self.d2d,
-                        sm.hwnd,
-                        w_px as u32,
-                        h_px as u32,
-                        mon.dpi,
-                    )
-                    .ok();
-                }
-            }
-            sm.visible = true;
+        let audio = if has_controls {
+            read_audio_state()
+        } else {
+            AudioState::default()
+        };
+        let audio_devices = if has_controls {
+            list_audio_output_devices()
+        } else {
+            Vec::new()
+        };
+        if has_controls {
+            refresh_system_status_async(self.system_status.clone());
+            self.brightness.refresh_async();
+            refresh_bluetooth_async(self.bt_state.clone(), false);
+            refresh_wifi_async(self.wifi_state.clone(), false);
         }
-        self.redraw_start_menu();
+        let tray_items = if has_tray {
+            collect_running_tray_apps()
+        } else {
+            Vec::new()
+        };
+
+        if let Some(uc) = self.unified_center.as_mut() {
+            uc.owner_dock_key = Some(dock_key);
+            uc.active_menu_id = menu_id.to_string();
+            uc.focus_dismiss = has_apps;
+            uc.audio = audio;
+            uc.audio_devices = audio_devices;
+            uc.subview = ControlsSubView::Main;
+            uc.subview_scroll = 0;
+            uc.hover_subview_key = None;
+            uc.hover_tile = None;
+            uc.scroll_offset = 0;
+            uc.month_offset = 0;
+            uc.apps_query.clear();
+            uc.apps_scroll = 0;
+            uc.apps_selected = 0;
+            uc.apps_hover_power = None;
+            uc.apps_confirm_power = None;
+            uc.tray_items = tray_items;
+            uc.tray_hover = None;
+        }
+        self.position_and_resize_unified_center(dock_key);
+        self.redraw_unified_center();
         self.redraw_dock(dock_key);
     }
 
@@ -1816,44 +1970,115 @@ impl AppState {
         };
         let mon = dock.monitor.clone();
         let scale = mon.scale;
-        let anchor_cx_dip = dock
-            .layout
-            .clock_rect
-            .map(|cr| (cr.left + cr.right) * 0.5)
-            .unwrap_or(dock.layout.width_dip * 0.5);
         let dock_x_px = dock.last_x_px;
         let dock_y_px = dock.last_y_px;
+        let active_menu_id = self
+            .unified_center
+            .as_ref()
+            .map(|uc| uc.active_menu_id.clone())
+            .unwrap_or_else(|| "clock".into());
+
+        let center_x_px = if active_menu_id == "start" {
+            mon.rect.left + mon.width() / 2
+        } else if active_menu_id == "clock" {
+            let anchor_cx_dip = dock
+                .layout
+                .clock_rect
+                .map(|cr| (cr.left + cr.right) * 0.5)
+                .unwrap_or(dock.layout.width_dip * 0.5);
+            dock_x_px + (anchor_cx_dip * scale).round() as i32
+        } else if let Some((_, _, cr)) = dock
+            .layout
+            .custom_menu_rects
+            .iter()
+            .find(|(id, _, _)| id == &active_menu_id)
+        {
+            let anchor_cx_dip = (cr.left + cr.right) * 0.5;
+            dock_x_px + (anchor_cx_dip * scale).round() as i32
+        } else {
+            mon.rect.left + mon.width() / 2
+        };
+
+        let anchor_y = if active_menu_id == "start" {
+            let margin_px = (self.config.layout.margin_bottom as f32 * scale).round() as i32;
+            let dock_h_px = (self.config.layout.height.max(36) as f32 * scale).round() as i32;
+            mon.rect.bottom - margin_px - dock_h_px
+        } else {
+            dock_y_px
+        };
+
+        let layout_cfg = self.layout_for_menu_id(&active_menu_id);
+        let brightness = self
+            .brightness
+            .state
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let bt = self.current_bt();
+        let wifi = self.current_wifi();
+        let all_apps = self
+            .start_apps
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
 
         if let Some(uc) = self.unified_center.as_mut() {
+            let apps_is_search = !uc.apps_query.trim().is_empty();
+            let apps_filtered = filter_start_apps(
+                &all_apps,
+                &uc.apps_query,
+                &self.config.start_menu.pinned_apps,
+            );
+            let apps_pinned_count = if !apps_is_search {
+                apps_filtered
+                    .iter()
+                    .filter(|a| {
+                        self.config.start_menu.pinned_apps.iter().any(|p| {
+                            p.eq_ignore_ascii_case(&a.lnk_path) || p.eq_ignore_ascii_case(&a.name)
+                        })
+                    })
+                    .count()
+            } else {
+                0
+            };
             let layout = compute_unified_layout(
                 &self.config,
+                &layout_cfg,
                 &uc.audio_devices,
-                uc.audio_picker_open,
-                uc.audio_scroll_offset,
+                &brightness,
+                &bt,
+                &wifi,
+                uc.subview,
+                uc.subview_scroll,
+                &apps_filtered,
+                apps_pinned_count,
+                apps_is_search,
+                uc.apps_scroll,
+                &uc.tray_items,
             );
             let w_px = (layout.width_dip * scale).round() as i32;
             let h_px = (layout.height_dip * scale).round() as i32;
-            let center_x_px = dock_x_px + (anchor_cx_dip * scale).round() as i32;
             let x_px = (center_x_px - w_px / 2).clamp(
                 mon.rect.left + 8,
                 (mon.rect.right - w_px - 8).max(mon.rect.left),
             );
             let gap_px = (8.0 * scale).round() as i32;
-            let y_px = (dock_y_px - h_px - gap_px).max(mon.rect.top + 8);
+            let y_px = (anchor_y - h_px - gap_px).max(mon.rect.top + 8);
             let size_changed = w_px != uc.last_w_px || h_px != uc.last_h_px;
+            let should_focus = layout.apps_rect.is_some() && !uc.visible;
             uc.layout = layout;
             uc.scale = scale;
 
+            let flags = if should_focus {
+                SWP_SHOWWINDOW
+            } else {
+                SWP_NOACTIVATE | SWP_SHOWWINDOW
+            };
             unsafe {
-                let _ = SetWindowPos(
-                    uc.hwnd,
-                    HWND_TOPMOST,
-                    x_px,
-                    y_px,
-                    w_px,
-                    h_px,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
+                let _ = SetWindowPos(uc.hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, flags);
+                if should_focus {
+                    let _ = SetForegroundWindow(uc.hwnd);
+                }
             }
             if size_changed || !uc.visible {
                 uc.last_w_px = w_px;
@@ -1877,41 +2102,130 @@ impl AppState {
     }
 
     fn toggle_unified_center_for_dock(&mut self, dock_key: isize) {
-        let already = self
-            .unified_center
-            .as_ref()
-            .map(|uc| uc.visible && uc.owner_dock_key == Some(dock_key))
-            .unwrap_or(false);
-        self.hide_all_popovers();
-        if already || self.config.control_center.layout.enabled_blocks.is_empty() {
-            return;
-        }
+        self.open_unified_menu(dock_key, "clock");
+    }
 
-        let audio = read_audio_state();
-        let audio_devices = list_audio_output_devices();
-        refresh_system_status_async(self.system_status.clone());
-        if let Some(uc) = self.unified_center.as_mut() {
-            uc.owner_dock_key = Some(dock_key);
-            uc.audio = audio;
-            uc.audio_devices = audio_devices;
-            uc.audio_picker_open = false;
-            uc.audio_scroll_offset = 0;
-            uc.hover_audio_device = None;
-            uc.hover_tile = None;
-            uc.scroll_offset = 0;
-            uc.month_offset = 0;
+    fn show_power_menu(&mut self, owner_dock_key: Option<isize>) {
+        let mon = owner_dock_key
+            .and_then(|k| self.docks.get(&k).map(|d| d.monitor.clone()))
+            .or_else(|| {
+                self.primary_dock_key()
+                    .and_then(|k| self.docks.get(&k).map(|d| d.monitor.clone()))
+            })
+            .or_else(|| enumerate_monitors().into_iter().next());
+        let Some(mon) = mon else {
+            return;
+        };
+        let entries = vec![
+            ContextMenuEntry::Action(ContextMenuItem {
+                id: POWER_CTX_LOCK,
+                label: "Lock".into(),
+                icon: ContextMenuIcon::Lock,
+                checked: None,
+                danger: false,
+                shortcut: None,
+            }),
+            ContextMenuEntry::Action(ContextMenuItem {
+                id: POWER_CTX_SLEEP,
+                label: "Sleep".into(),
+                icon: ContextMenuIcon::Sleep,
+                checked: None,
+                danger: false,
+                shortcut: None,
+            }),
+            ContextMenuEntry::Separator,
+            ContextMenuEntry::Action(ContextMenuItem {
+                id: POWER_CTX_RESTART,
+                label: "Restart".into(),
+                icon: ContextMenuIcon::Refresh,
+                checked: None,
+                danger: false,
+                shortcut: None,
+            }),
+            ContextMenuEntry::Action(ContextMenuItem {
+                id: POWER_CTX_SHUTDOWN,
+                label: "Shut down".into(),
+                icon: ContextMenuIcon::Power,
+                checked: None,
+                danger: true,
+                shortcut: None,
+            }),
+        ];
+        let mut pt = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut pt);
         }
-        self.position_and_resize_unified_center(dock_key);
-        self.redraw_unified_center();
-        self.redraw_dock(dock_key);
+        self.show_context_menu(entries, ContextMenuTarget::PowerMenu, pt, mon, false);
     }
 
     fn redraw_unified_center(&mut self) {
         let status = self.current_system_status();
+        let brightness = self
+            .brightness
+            .state
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
         let notifs = self.current_notifs();
+        let bt = self.current_bt();
+        let wifi = self.current_wifi();
+        let usage = self.current_usage();
+        let media = self.current_media();
+        let all_apps = self
+            .start_apps
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let active_menu_id = self
+            .unified_center
+            .as_ref()
+            .map(|uc| uc.active_menu_id.clone())
+            .unwrap_or_else(|| "clock".into());
+        let layout_cfg = self.layout_for_menu_id(&active_menu_id);
         let now = Instant::now();
+
         if let Some(uc) = self.unified_center.as_mut() {
             if uc.visible {
+                let apps_is_search = !uc.apps_query.trim().is_empty();
+                let apps_filtered = filter_start_apps(
+                    &all_apps,
+                    &uc.apps_query,
+                    &self.config.start_menu.pinned_apps,
+                );
+                let apps_pinned_count = if !apps_is_search {
+                    apps_filtered
+                        .iter()
+                        .filter(|a| {
+                            self.config.start_menu.pinned_apps.iter().any(|p| {
+                                p.eq_ignore_ascii_case(&a.lnk_path)
+                                    || p.eq_ignore_ascii_case(&a.name)
+                            })
+                        })
+                        .count()
+                } else {
+                    0
+                };
+                if !apps_filtered.is_empty() && uc.apps_selected >= apps_filtered.len() {
+                    uc.apps_selected = apps_filtered.len() - 1;
+                }
+                let subview_total = match uc.subview {
+                    ControlsSubView::AudioOutputs => uc.audio_devices.len(),
+                    ControlsSubView::Brightness => {
+                        let n = brightness.monitors.len();
+                        if n >= 2 {
+                            n + 1
+                        } else {
+                            n
+                        }
+                    }
+                    ControlsSubView::Bluetooth => bt.devices.len(),
+                    ControlsSubView::Wifi => wifi.networks.len(),
+                    ControlsSubView::Main => 0,
+                };
+                let max_sub_scroll = subview_total.saturating_sub(uc.layout.visible_subview_rows);
+                if uc.subview_scroll > max_sub_scroll {
+                    uc.subview_scroll = max_sub_scroll;
+                }
                 let max_scroll = notifs
                     .items
                     .len()
@@ -1919,12 +2233,42 @@ impl AppState {
                 if uc.scroll_offset > max_scroll {
                     uc.scroll_offset = max_scroll;
                 }
-                let max_audio_scroll = uc
-                    .audio_devices
-                    .len()
-                    .saturating_sub(uc.layout.visible_audio_devices);
-                if uc.audio_scroll_offset > max_audio_scroll {
-                    uc.audio_scroll_offset = max_audio_scroll;
+                uc.layout = compute_unified_layout(
+                    &self.config,
+                    &layout_cfg,
+                    &uc.audio_devices,
+                    &brightness,
+                    &bt,
+                    &wifi,
+                    uc.subview,
+                    uc.subview_scroll,
+                    &apps_filtered,
+                    apps_pinned_count,
+                    apps_is_search,
+                    uc.apps_scroll,
+                    &uc.tray_items,
+                );
+                let max_apps_scroll = uc
+                    .layout
+                    .apps_total_rows
+                    .saturating_sub(uc.layout.apps_visible_rows.max(1));
+                if uc.apps_scroll > max_apps_scroll {
+                    uc.apps_scroll = max_apps_scroll;
+                    uc.layout = compute_unified_layout(
+                        &self.config,
+                        &layout_cfg,
+                        &uc.audio_devices,
+                        &brightness,
+                        &bt,
+                        &wifi,
+                        uc.subview,
+                        uc.subview_scroll,
+                        &apps_filtered,
+                        apps_pinned_count,
+                        apps_is_search,
+                        uc.apps_scroll,
+                        &uc.tray_items,
+                    );
                 }
                 let pending_secs: HashMap<String, f32> = uc
                     .pending_tiles
@@ -1935,23 +2279,39 @@ impl AppState {
                     .pressed_tile
                     .as_ref()
                     .map(|(id, t)| (id.as_str(), now.duration_since(*t).as_secs_f32()));
+                let input = UnifiedRenderInput {
+                    audio: &uc.audio,
+                    audio_total_count: uc.audio_devices.len(),
+                    brightness: &brightness,
+                    bt: &bt,
+                    wifi: &wifi,
+                    subview: uc.subview,
+                    subview_scroll: uc.subview_scroll,
+                    status: &status,
+                    hover_tile: uc.hover_tile.as_deref(),
+                    hover_subview_key: uc.hover_subview_key.as_deref(),
+                    pending_tiles: &pending_secs,
+                    pressed_tile: pressed,
+                    notifs: &notifs,
+                    notif_scroll: uc.scroll_offset,
+                    month_offset: uc.month_offset,
+                    apps_query: &uc.apps_query,
+                    apps_filtered: &apps_filtered,
+                    apps_selected: uc.apps_selected,
+                    apps_hover_power: uc.apps_hover_power,
+                    apps_confirm_power: uc.apps_confirm_power,
+                    usage: &usage,
+                    tray_items: &uc.tray_items,
+                    tray_hover: uc.tray_hover,
+                    media: &media,
+                };
                 if let Some(surf) = uc.surface.as_mut() {
                     surf.render(
                         &self.d2d,
                         &self.config,
                         &uc.layout,
-                        &uc.audio,
-                        uc.audio_devices.len(),
-                        uc.audio_scroll_offset,
-                        &status,
-                        uc.hover_tile.as_deref(),
-                        uc.hover_audio_device.as_deref(),
-                        uc.audio_picker_open,
-                        &pending_secs,
-                        pressed,
-                        &notifs,
-                        uc.scroll_offset,
-                        uc.month_offset,
+                        &input,
+                        &mut self.icon_cache,
                     );
                 }
             }
@@ -2480,6 +2840,14 @@ impl AppState {
             self.hide_all_popovers();
             self.rebuild_dock_windows();
         }
+        if let Some(k) = self
+            .unified_center
+            .as_ref()
+            .filter(|uc| uc.visible)
+            .and_then(|uc| uc.owner_dock_key)
+        {
+            self.position_and_resize_unified_center(k);
+        }
         self.refresh_windows_and_redraw(true);
     }
 
@@ -2549,15 +2917,11 @@ impl AppState {
             }
 
             let use_gpu = self.d2d.has_gpu_dcomp();
-            let init_passthrough = use_gpu && self.config.layout.hover_expand;
-            let mut ex_style = if use_gpu {
+            let ex_style = if use_gpu {
                 WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
             } else {
                 WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
             };
-            if init_passthrough {
-                ex_style |= WS_EX_TRANSPARENT;
-            }
 
             let hwnd = unsafe {
                 CreateWindowExW(
@@ -2604,8 +2968,9 @@ impl AppState {
                     canvas_w_px: 0,
                     canvas_h_px: 0,
                     visible_client_rect: RECT::default(),
+                    last_rgn_rect: RECT::default(),
+                    last_rgn_rad: -1,
                     visible_on_screen: false,
-                    click_through: init_passthrough,
                     is_expanded: !self.config.layout.hover_expand,
                     expand_progress: if self.config.layout.hover_expand {
                         0.0
@@ -2797,6 +3162,28 @@ impl AppState {
             )
             .ok();
         }
+        if dock.surface.as_ref().is_some_and(|s| s.is_gpu()) {
+            let k_bg = (t / 0.50).clamp(0.0, 1.0);
+            let target_rad = self.config.layout.corner_radius.min(cur_h_dip * 0.5);
+            let cur_rad = (cur_h_dip * 0.5) + (target_rad - cur_h_dip * 0.5) * k_bg;
+            let rad_px = (cur_rad * scale).round() as i32;
+            if dock.last_rgn_rect != dock.visible_client_rect || dock.last_rgn_rad != rad_px {
+                let diam = (rad_px * 2).min(vis_h.max(1));
+                unsafe {
+                    let rgn = CreateRoundRectRgn(
+                        vis_l,
+                        vis_t,
+                        vis_l + vis_w + 1,
+                        vis_t + vis_h + 1,
+                        diam,
+                        diam,
+                    );
+                    let _ = SetWindowRgn(dock.hwnd, rgn, false);
+                }
+                dock.last_rgn_rect = dock.visible_client_rect;
+                dock.last_rgn_rad = rad_px;
+            }
+        }
         if let Some(surface) = dock.surface.as_mut() {
             let drag_vis = dock
                 .icon_drag
@@ -2891,27 +3278,6 @@ impl AppState {
         false
     }
 
-    fn set_dock_click_through(dock: &mut DockInstance, want_passthrough: bool) {
-        if dock.click_through == want_passthrough {
-            return;
-        }
-        if !dock.surface.as_ref().is_some_and(|s| s.is_gpu()) {
-            dock.click_through = false;
-            return;
-        }
-        unsafe {
-            let cur = GetWindowLongPtrW(dock.hwnd, GWL_EXSTYLE);
-            let flag = WS_EX_TRANSPARENT.0 as isize;
-            let next = if want_passthrough {
-                cur | flag
-            } else {
-                cur & !flag
-            };
-            SetWindowLongPtrW(dock.hwnd, GWL_EXSTYLE, next);
-        }
-        dock.click_through = want_passthrough;
-    }
-
     fn check_hover_expand(&mut self) {
         if !self.config.enabled || self.menu_open {
             return;
@@ -2923,21 +3289,9 @@ impl AppState {
             }
         }
 
-        let cursor_moved = cursor.x != self.last_cursor_pos.x || cursor.y != self.last_cursor_pos.y;
-        self.last_cursor_pos = cursor;
-
-        let any_expanded = self.docks.values().any(|d| d.is_expanded);
-        let preview_visible = self
-            .window_preview
-            .as_ref()
-            .map(|p| p.visible)
-            .unwrap_or(false);
-        if !cursor_moved && !any_expanded && !preview_visible {
-            return;
-        }
-
         let now = Instant::now();
         let mut hide_preview = false;
+        let mut trigger_pending_preview: Option<isize> = None;
         if let Some(wp) = self.window_preview.as_mut() {
             if wp.visible {
                 let in_preview = Self::cursor_in_hwnd_padded(wp.hwnd, cursor, 12);
@@ -2959,25 +3313,37 @@ impl AppState {
                         _ => {}
                     }
                 }
+            } else if let Some((p_dock, ref p_key, show_at)) = wp.pending_target {
+                let still_hovering = self.docks.get(&p_dock).is_some_and(|d| {
+                    d.is_expanded
+                        && d.hover_index
+                            .and_then(|i| d.items.get(i))
+                            .is_some_and(|it| it.key == *p_key)
+                });
+                if !still_hovering {
+                    wp.pending_target = None;
+                } else if now >= show_at {
+                    trigger_pending_preview = Some(p_dock);
+                }
             }
         }
         if hide_preview {
             self.hide_window_preview();
+        } else if let Some(p_dock) = trigger_pending_preview {
+            self.update_window_preview(p_dock);
         }
 
         if !self.config.layout.hover_expand {
-            for dock in self.docks.values_mut() {
-                let in_vis = cursor.x >= dock.last_x_px
-                    && cursor.x <= dock.last_x_px + dock.last_w_px
-                    && cursor.y >= dock.last_y_px
-                    && cursor.y <= dock.last_y_px + dock.last_h_px;
-                Self::set_dock_click_through(dock, !in_vis);
-            }
             return;
         }
 
         let in_popover = self.cursor_in_any_popover(cursor);
-        let start_open = self.start_menu.as_ref().map(|s| s.visible).unwrap_or(false);
+        let start_open = self.start_menu.as_ref().map(|s| s.visible).unwrap_or(false)
+            || self
+                .unified_center
+                .as_ref()
+                .map(|u| u.visible)
+                .unwrap_or(false);
         let keys: Vec<isize> = self.docks.keys().copied().collect();
         let mut hide_pops = false;
         let mut need_anim = false;
@@ -2987,26 +3353,25 @@ impl AppState {
                 if dock.is_fullscreen_hidden && !start_open {
                     dock.is_expanded = false;
                     dock.collapse_deadline = None;
-                    Self::set_dock_click_through(dock, true);
                     continue;
                 }
                 let scale = dock.monitor.scale;
                 let on_monitor = cursor.x >= dock.monitor.rect.left
-                    && cursor.x <= dock.monitor.rect.right
+                    && cursor.x < dock.monitor.rect.right
                     && cursor.y >= dock.monitor.rect.top
                     && cursor.y <= dock.monitor.rect.bottom;
 
                 if !dock.is_expanded {
-                    let thresh_px = (self.config.layout.hover_threshold.clamp(6, 60) as f32 * scale)
-                        .round() as i32;
-                    let bar_half_w = ((self.config.layout.collapsed_width.max(120) as f32 * 0.75)
-                        * scale)
-                        .round() as i32;
+                    let cw = self.config.layout.collapsed_width.clamp(60, 320) as f32;
+                    let ch = self.config.layout.collapsed_height.clamp(4, 12) as f32;
                     let mon_cx = dock.monitor.rect.left + dock.monitor.width() / 2;
-                    let near_bar_x = (cursor.x - mon_cx).abs() <= bar_half_w;
-                    let near_bottom = on_monitor
-                        && near_bar_x
-                        && cursor.y >= dock.monitor.rect.bottom - thresh_px;
+                    let bar_half_w = ((cw * 0.5) * scale).round() as i32;
+                    let bar_top_px = dock.monitor.rect.bottom - ((3.0 + ch) * scale).round() as i32;
+                    let thresh_px = (self.config.layout.hover_threshold.clamp(4, 60) as f32 * scale)
+                        .round() as i32;
+                    let near_bar_x = (cursor.x - mon_cx).abs() <= bar_half_w + thresh_px;
+                    let near_bottom =
+                        on_monitor && near_bar_x && cursor.y >= bar_top_px - thresh_px;
                     if near_bottom {
                         dock.is_expanded = true;
                         dock.collapse_deadline = None;
@@ -3039,15 +3404,6 @@ impl AppState {
                         }
                     }
                 }
-
-                let in_vis = dock.icon_drag.is_some()
-                    || (dock.is_expanded
-                        && on_monitor
-                        && cursor.x >= dock.last_x_px
-                        && cursor.x <= dock.last_x_px + dock.last_w_px
-                        && cursor.y >= dock.last_y_px
-                        && cursor.y <= dock.last_y_px + dock.last_h_px);
-                Self::set_dock_click_through(dock, !in_vis);
             }
         }
 
@@ -3497,7 +3853,11 @@ fn open_shell_target(target: &str) {
 
 unsafe fn execute_context_menu_command(cmd: u32, target: ContextMenuTarget) {
     match target {
-        ContextMenuTarget::Dock { dock_key, hit_item } => {
+        ContextMenuTarget::Dock {
+            dock_key,
+            hit_item,
+            custom_menu_id,
+        } => {
             APP_STATE.with(|s| {
                 if let Ok(mut b) = s.try_borrow_mut() {
                     if let Some(st) = b.as_mut() {
@@ -3573,6 +3933,17 @@ unsafe fn execute_context_menu_command(cmd: u32, target: ContextMenuTarget) {
                             }
                         }
                     });
+                }
+                CTX_OPEN_CUSTOM_MENU => {
+                    if let Some(mid) = custom_menu_id {
+                        APP_STATE.with(|s| {
+                            if let Ok(mut b) = s.try_borrow_mut() {
+                                if let Some(st) = b.as_mut() {
+                                    st.toggle_custom_menu_for_dock(dock_key, &mid);
+                                }
+                            }
+                        });
+                    }
                 }
                 CTX_OPEN_USAGE => {
                     APP_STATE.with(|s| {
@@ -3711,6 +4082,7 @@ unsafe fn execute_context_menu_command(cmd: u32, target: ContextMenuTarget) {
                         if let Some(st) = b.as_mut() {
                             st.hide_context_menu(false);
                             st.hide_start_menu();
+                            st.hide_unified_center();
                         }
                     }
                 });
@@ -3730,6 +4102,7 @@ unsafe fn execute_context_menu_command(cmd: u32, target: ContextMenuTarget) {
                             st.save_config_silently();
                             st.hide_context_menu(true);
                             st.redraw_start_menu();
+                            st.redraw_unified_center();
                         }
                     }
                 });
@@ -3756,9 +4129,39 @@ unsafe fn execute_context_menu_command(cmd: u32, target: ContextMenuTarget) {
                             }
                             st.hide_context_menu(true);
                             st.redraw_start_menu();
+                            st.redraw_unified_center();
                         }
                     }
                 });
+            } else if cmd == START_CTX_UNINSTALL {
+                APP_STATE.with(|s| {
+                    if let Ok(mut b) = s.try_borrow_mut() {
+                        if let Some(st) = b.as_mut() {
+                            st.hide_context_menu(false);
+                            st.hide_start_menu();
+                            st.hide_unified_center();
+                        }
+                    }
+                });
+                uninstall_start_app(&app);
+            }
+        }
+        ContextMenuTarget::PowerMenu => {
+            APP_STATE.with(|s| {
+                if let Ok(mut b) = s.try_borrow_mut() {
+                    if let Some(st) = b.as_mut() {
+                        st.hide_context_menu(false);
+                        st.hide_start_menu();
+                        st.hide_unified_center();
+                    }
+                }
+            });
+            match cmd {
+                POWER_CTX_LOCK => execute_power_action(PowerAction::Lock),
+                POWER_CTX_SLEEP => execute_power_action(PowerAction::Sleep),
+                POWER_CTX_RESTART => execute_power_action(PowerAction::Restart),
+                POWER_CTX_SHUTDOWN => execute_power_action(PowerAction::Shutdown),
+                _ => {}
             }
         }
         ContextMenuTarget::TrayApp { item } => {
@@ -3774,6 +4177,7 @@ unsafe fn execute_context_menu_command(cmd: u32, target: ContextMenuTarget) {
                     if let Ok(mut b) = s.try_borrow_mut() {
                         if let Some(st) = b.as_mut() {
                             st.hide_tray_popover();
+                            st.hide_unified_center();
                             if item.is_riceland {
                                 st.open_settings_gui();
                             }
@@ -3788,6 +4192,7 @@ unsafe fn execute_context_menu_command(cmd: u32, target: ContextMenuTarget) {
                     if let Ok(mut b) = s.try_borrow_mut() {
                         if let Some(st) = b.as_mut() {
                             st.hide_tray_popover();
+                            st.hide_unified_center();
                         }
                     }
                 });
@@ -3806,11 +4211,17 @@ unsafe fn execute_context_menu_command(cmd: u32, target: ContextMenuTarget) {
                                     should_hide = true;
                                 }
                             }
+                            if let Some(uc) = st.unified_center.as_mut() {
+                                uc.tray_items
+                                    .retain(|it| !it.exe_path.eq_ignore_ascii_case(&item.exe_path));
+                                uc.tray_hover = None;
+                            }
                             if should_hide {
                                 st.hide_tray_popover();
                             } else {
                                 st.redraw_tray_popover();
                             }
+                            st.redraw_unified_center();
                         }
                     }
                 });
@@ -4169,13 +4580,14 @@ unsafe extern "system" fn start_menu_wndproc(
             let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
             let mut launch: Option<StartAppEntry> = None;
             let mut run_power: Option<PowerAction> = None;
+            let mut open_power_menu: Option<Option<isize>> = None;
             APP_STATE.with(|s| {
                 if let Ok(mut b) = s.try_borrow_mut() {
                     if let Some(st) = b.as_mut() {
                         let apps = st.start_apps.lock().map(|g| g.clone()).unwrap_or_default();
                         let pins = st.config.start_menu.pinned_apps.clone();
-                        let mut need_redraw = false;
                         if let Some(sm) = st.start_menu.as_mut() {
+                            let owner_key = sm.owner_dock_key;
                             let x = x_px / sm.scale;
                             let y = y_px / sm.scale;
                             let is_search = !sm.query.trim().is_empty();
@@ -4197,13 +4609,8 @@ unsafe extern "system" fn start_menu_wndproc(
                             if launch.is_none() {
                                 for (act, rect) in StartMenuSurface::power_button_rects() {
                                     if rect_contains(&rect, x, y) {
-                                        let needs_confirm = matches!(
-                                            act,
-                                            PowerAction::Restart | PowerAction::Shutdown
-                                        );
-                                        if needs_confirm && sm.confirm_power != Some(act) {
-                                            sm.confirm_power = Some(act);
-                                            need_redraw = true;
+                                        if act == PowerAction::PowerMenu {
+                                            open_power_menu = Some(owner_key);
                                         } else {
                                             run_power = Some(act);
                                         }
@@ -4212,10 +4619,10 @@ unsafe extern "system" fn start_menu_wndproc(
                                 }
                             }
                         }
-                        if launch.is_some() || run_power.is_some() {
+                        if let Some(owner_key) = open_power_menu {
+                            st.show_power_menu(owner_key);
+                        } else if launch.is_some() || run_power.is_some() {
                             st.hide_start_menu();
-                        } else if need_redraw {
-                            st.redraw_start_menu();
                         }
                     }
                 }
@@ -4267,16 +4674,16 @@ unsafe extern "system" fn start_menu_wndproc(
                                         .and_then(|k| st.docks.get(&k).map(|d| d.monitor.clone()))
                                 });
                             if let Some(mon) = mon {
-                                let mut entries = vec![
-                                    ContextMenuEntry::Action(ContextMenuItem {
-                                        id: START_CTX_OPEN,
-                                        label: "Open".into(),
-                                        icon: ContextMenuIcon::Open,
-                                        checked: None,
-                                        danger: false,
-                                        shortcut: None,
-                                    }),
-                                    ContextMenuEntry::Action(ContextMenuItem {
+                                let mut entries = vec![ContextMenuEntry::Action(ContextMenuItem {
+                                    id: START_CTX_OPEN,
+                                    label: "Open".into(),
+                                    icon: ContextMenuIcon::Open,
+                                    checked: None,
+                                    danger: false,
+                                    shortcut: None,
+                                })];
+                                if app.kind == StartEntryKind::App {
+                                    entries.push(ContextMenuEntry::Action(ContextMenuItem {
                                         id: START_CTX_PIN_START,
                                         label: if is_pinned {
                                             "Unpin from Top".into()
@@ -4287,15 +4694,24 @@ unsafe extern "system" fn start_menu_wndproc(
                                         checked: None,
                                         danger: false,
                                         shortcut: None,
-                                    }),
-                                ];
-                                if !app.lnk_path.starts_with("shell:") {
+                                    }));
+                                    if !app.lnk_path.starts_with("shell:") {
+                                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                                            id: START_CTX_PIN_DOCK,
+                                            label: "Pin to Bar".into(),
+                                            icon: ContextMenuIcon::NewWindow,
+                                            checked: None,
+                                            danger: false,
+                                            shortcut: None,
+                                        }));
+                                    }
+                                    entries.push(ContextMenuEntry::Separator);
                                     entries.push(ContextMenuEntry::Action(ContextMenuItem {
-                                        id: START_CTX_PIN_DOCK,
-                                        label: "Pin to Bar".into(),
-                                        icon: ContextMenuIcon::NewWindow,
+                                        id: START_CTX_UNINSTALL,
+                                        label: "Uninstall".into(),
+                                        icon: ContextMenuIcon::Trash,
                                         checked: None,
-                                        danger: false,
+                                        danger: true,
                                         shortcut: None,
                                     }));
                                 }
@@ -4339,6 +4755,175 @@ unsafe extern "system" fn unified_center_wndproc(
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
+        WM_ACTIVATE => {
+            if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE {
+                APP_STATE.with(|s| {
+                    if let Ok(mut b) = s.try_borrow_mut() {
+                        if let Some(st) = b.as_mut() {
+                            if !st.menu_open {
+                                let should_dismiss = st
+                                    .unified_center
+                                    .as_mut()
+                                    .map(|uc| {
+                                        if uc.visible && uc.focus_dismiss {
+                                            uc.last_deactivated = Some(Instant::now());
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    })
+                                    .unwrap_or(false);
+                                if should_dismiss {
+                                    st.hide_unified_center();
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+            LRESULT(0)
+        }
+        WM_CHAR => {
+            if let Some(ch) = char::from_u32(wparam.0 as u32) {
+                if !ch.is_control() {
+                    APP_STATE.with(|s| {
+                        if let Ok(mut b) = s.try_borrow_mut() {
+                            if let Some(st) = b.as_mut() {
+                                let mut changed = false;
+                                if let Some(uc) = st.unified_center.as_mut() {
+                                    if uc.layout.apps_rect.is_some() && uc.apps_query.len() < 40 {
+                                        uc.apps_query.push(ch);
+                                        uc.apps_scroll = 0;
+                                        uc.apps_selected = 0;
+                                        uc.apps_confirm_power = None;
+                                        changed = true;
+                                    }
+                                }
+                                if changed {
+                                    st.redraw_unified_center();
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            let vk = wparam.0 as u16;
+            let mut launch_entry: Option<StartAppEntry> = None;
+            APP_STATE.with(|s| {
+                if let Ok(mut b) = s.try_borrow_mut() {
+                    if let Some(st) = b.as_mut() {
+                        if vk == VK_ESCAPE.0 {
+                            let sub_open = st
+                                .unified_center
+                                .as_ref()
+                                .map(|uc| uc.subview != ControlsSubView::Main)
+                                .unwrap_or(false);
+                            if sub_open {
+                                let owner = st.unified_center.as_mut().and_then(|uc| {
+                                    uc.subview = ControlsSubView::Main;
+                                    uc.subview_scroll = 0;
+                                    uc.hover_subview_key = None;
+                                    uc.owner_dock_key
+                                });
+                                if let Some(k) = owner {
+                                    st.position_and_resize_unified_center(k);
+                                }
+                                st.redraw_unified_center();
+                            } else if st
+                                .unified_center
+                                .as_ref()
+                                .is_some_and(|uc| !uc.apps_query.is_empty())
+                            {
+                                if let Some(uc) = st.unified_center.as_mut() {
+                                    uc.apps_query.clear();
+                                    uc.apps_scroll = 0;
+                                    uc.apps_selected = 0;
+                                }
+                                st.redraw_unified_center();
+                            } else {
+                                st.hide_unified_center();
+                            }
+                        } else if vk == VK_BACK.0 {
+                            let mut changed = false;
+                            if let Some(uc) = st.unified_center.as_mut() {
+                                if uc.layout.apps_rect.is_some() && uc.apps_query.pop().is_some() {
+                                    uc.apps_scroll = 0;
+                                    uc.apps_selected = 0;
+                                    changed = true;
+                                }
+                            }
+                            if changed {
+                                st.redraw_unified_center();
+                            }
+                        } else if vk == VK_UP.0
+                            || vk == VK_DOWN.0
+                            || vk == VK_LEFT.0
+                            || vk == VK_RIGHT.0
+                        {
+                            let apps = st.start_apps.lock().map(|g| g.clone()).unwrap_or_default();
+                            let pins = st.config.start_menu.pinned_apps.clone();
+                            let mut changed = false;
+                            if let Some(uc) = st.unified_center.as_mut() {
+                                if uc.layout.apps_rect.is_some() {
+                                    let filtered = filter_start_apps(&apps, &uc.apps_query, &pins);
+                                    if !filtered.is_empty() {
+                                        let cols = if uc.layout.apps_is_grid {
+                                            uc.layout.apps_grid_cols.max(1)
+                                        } else {
+                                            1
+                                        };
+                                        if vk == VK_DOWN.0 {
+                                            uc.apps_selected =
+                                                (uc.apps_selected + cols).min(filtered.len() - 1);
+                                        } else if vk == VK_UP.0 {
+                                            uc.apps_selected =
+                                                uc.apps_selected.saturating_sub(cols);
+                                        } else if vk == VK_RIGHT.0 && uc.layout.apps_is_grid {
+                                            uc.apps_selected =
+                                                (uc.apps_selected + 1).min(filtered.len() - 1);
+                                        } else if vk == VK_LEFT.0 && uc.layout.apps_is_grid {
+                                            uc.apps_selected = uc.apps_selected.saturating_sub(1);
+                                        }
+                                        let row = uc.apps_selected / cols;
+                                        let vis = uc.layout.apps_visible_rows.max(1);
+                                        if row < uc.apps_scroll {
+                                            uc.apps_scroll = row;
+                                        } else if row >= uc.apps_scroll + vis {
+                                            uc.apps_scroll = row + 1 - vis;
+                                        }
+                                        changed = true;
+                                    }
+                                }
+                            }
+                            if changed {
+                                st.redraw_unified_center();
+                            }
+                        } else if vk == VK_RETURN.0 {
+                            let apps = st.start_apps.lock().map(|g| g.clone()).unwrap_or_default();
+                            let pins = st.config.start_menu.pinned_apps.clone();
+                            if let Some(uc) = st.unified_center.as_ref() {
+                                if uc.layout.apps_rect.is_some() {
+                                    let filtered = filter_start_apps(&apps, &uc.apps_query, &pins);
+                                    if let Some(entry) = filtered.get(uc.apps_selected) {
+                                        launch_entry = Some((*entry).clone());
+                                    }
+                                }
+                            }
+                            if launch_entry.is_some() {
+                                st.hide_unified_center();
+                            }
+                        }
+                    }
+                }
+            });
+            if let Some(app) = launch_entry {
+                launch_start_app(&app);
+            }
+            LRESULT(0)
+        }
         WM_MOUSEWHEEL => {
             let delta = ((wparam.0 >> 16) as i16) as i32;
             let mut pt = POINT::default();
@@ -4353,47 +4938,88 @@ unsafe extern "system" fn unified_center_wndproc(
             APP_STATE.with(|s| {
                 if let Ok(mut b) = s.try_borrow_mut() {
                     if let Some(st) = b.as_mut() {
-                        let total = st.current_notifs().items.len();
-                        let cfg = st.config.clone();
+                        let total_notifs = st.current_notifs().items.len();
+                        let bt_len = st.current_bt().devices.len();
+                        let wifi_len = st.current_wifi().networks.len();
                         if let Some(uc) = st.unified_center.as_mut() {
                             let x_dip = rel_x_px / uc.scale;
                             let y_dip = rel_y_px / uc.scale;
-                            if uc.audio_picker_open
+                            if uc.subview != ControlsSubView::Main
                                 && uc
                                     .layout
-                                    .audio_list_area
+                                    .subview_list_area
                                     .is_some_and(|ar| rect_contains(&ar, x_dip, y_dip))
                             {
-                                let max_audio_scroll = uc
-                                    .audio_devices
-                                    .len()
-                                    .saturating_sub(uc.layout.visible_audio_devices);
+                                let total = match uc.subview {
+                                    ControlsSubView::AudioOutputs => uc.audio_devices.len(),
+                                    ControlsSubView::Brightness => {
+                                        let n = st
+                                            .brightness
+                                            .state
+                                            .lock()
+                                            .map(|g| g.monitors.len())
+                                            .unwrap_or(0);
+                                        if n >= 2 {
+                                            n + 1
+                                        } else {
+                                            n
+                                        }
+                                    }
+                                    ControlsSubView::Bluetooth => bt_len,
+                                    ControlsSubView::Wifi => wifi_len,
+                                    ControlsSubView::Main => 0,
+                                };
+                                let max_scroll =
+                                    total.saturating_sub(uc.layout.visible_subview_rows.max(1));
                                 if delta < 0 {
-                                    uc.audio_scroll_offset =
-                                        (uc.audio_scroll_offset + 1).min(max_audio_scroll);
+                                    uc.subview_scroll = (uc.subview_scroll + 1).min(max_scroll);
                                 } else if delta > 0 {
-                                    uc.audio_scroll_offset =
-                                        uc.audio_scroll_offset.saturating_sub(1);
+                                    uc.subview_scroll = uc.subview_scroll.saturating_sub(1);
                                 }
-                                uc.layout = compute_unified_layout(
-                                    &cfg,
-                                    &uc.audio_devices,
-                                    uc.audio_picker_open,
-                                    uc.audio_scroll_offset,
-                                );
+                            } else if uc
+                                .layout
+                                .apps_list_area
+                                .is_some_and(|ar| rect_contains(&ar, x_dip, y_dip))
+                            {
+                                let max_scroll = uc
+                                    .layout
+                                    .apps_total_rows
+                                    .saturating_sub(uc.layout.apps_visible_rows.max(1));
+                                if delta < 0 {
+                                    uc.apps_scroll = (uc.apps_scroll + 1).min(max_scroll);
+                                } else if delta > 0 {
+                                    uc.apps_scroll = uc.apps_scroll.saturating_sub(1);
+                                }
                             } else if uc
                                 .layout
                                 .notifications_rect
                                 .is_some_and(|nr| rect_contains(&nr, x_dip, y_dip))
                             {
                                 let max_scroll =
-                                    total.saturating_sub(uc.layout.visible_notif_cards);
+                                    total_notifs.saturating_sub(uc.layout.visible_notif_cards);
                                 if delta < 0 {
                                     uc.scroll_offset = (uc.scroll_offset + 1).min(max_scroll);
                                 } else if delta > 0 {
                                     uc.scroll_offset = uc.scroll_offset.saturating_sub(1);
                                 }
-                            } else if uc.audio_picker_open {
+                            } else if uc
+                                .layout
+                                .brightness_row_rect
+                                .is_some_and(|br| rect_contains(&br, x_dip, y_dip))
+                            {
+                                let cur = st
+                                    .brightness
+                                    .state
+                                    .lock()
+                                    .map(|g| g.average_percent())
+                                    .unwrap_or(100);
+                                let next = if delta > 0 {
+                                    (cur + 5).min(100)
+                                } else {
+                                    cur.saturating_sub(5)
+                                };
+                                st.brightness.set_all_percent(next);
+                            } else if uc.subview != ControlsSubView::Main {
                                 if uc
                                     .layout
                                     .volume_row_rect
@@ -4451,6 +5077,49 @@ unsafe extern "system" fn unified_center_wndproc(
                                     dirty = true;
                                 }
                             }
+                            if !dirty {
+                                if let Some(br) = uc.layout.brightness_track_rect {
+                                    if rect_contains(&br, x, y) {
+                                        uc.dragging_brightness = Some("__all__".into());
+                                        let _ = SetCapture(hwnd);
+                                        let pct = (((x - br.left) / (br.right - br.left))
+                                            .clamp(0.0, 1.0)
+                                            * 100.0)
+                                            .round()
+                                            as u32;
+                                        st.brightness.set_all_percent(pct);
+                                        dirty = true;
+                                    }
+                                }
+                            }
+                            if !dirty && uc.subview == ControlsSubView::Brightness {
+                                for (mon_id, _, _, _, tr) in
+                                    uc.layout.brightness_monitor_sliders.clone()
+                                {
+                                    let hit = D2D_RECT_F {
+                                        left: tr.left - 6.0,
+                                        top: tr.top - 6.0,
+                                        right: tr.right + 6.0,
+                                        bottom: tr.bottom + 6.0,
+                                    };
+                                    if rect_contains(&hit, x, y) {
+                                        let pct = (((x - tr.left) / (tr.right - tr.left))
+                                            .clamp(0.0, 1.0)
+                                            * 100.0)
+                                            .round()
+                                            as u32;
+                                        uc.dragging_brightness = Some(mon_id.clone());
+                                        let _ = SetCapture(hwnd);
+                                        if mon_id == "__all__" {
+                                            st.brightness.set_all_percent(pct);
+                                        } else {
+                                            st.brightness.set_monitor_percent(&mon_id, pct);
+                                        }
+                                        dirty = true;
+                                        break;
+                                    }
+                                }
+                            }
                         }
                         if dirty {
                             st.redraw_unified_center();
@@ -4477,34 +5146,271 @@ unsafe extern "system" fn unified_center_wndproc(
                                     uc.audio = set_master_volume(frac);
                                     dirty = true;
                                 }
-                            } else if uc.audio_picker_open {
-                                let mut hd = None;
-                                for (id, _, _, rect) in &uc.layout.audio_device_rects {
-                                    if rect_contains(rect, x, y) {
-                                        hd = Some(id.clone());
-                                        break;
+                            } else if let Some(drag_id) = uc.dragging_brightness.clone() {
+                                if uc.subview == ControlsSubView::Main {
+                                    if let Some(br) = uc.layout.brightness_track_rect {
+                                        let pct = (((x - br.left) / (br.right - br.left))
+                                            .clamp(0.0, 1.0)
+                                            * 100.0)
+                                            .round()
+                                            as u32;
+                                        st.brightness.set_all_percent(pct);
+                                        dirty = true;
                                     }
-                                }
-                                if hd != uc.hover_audio_device {
-                                    uc.hover_audio_device = hd;
+                                } else if let Some((_, _, _, _, tr)) = uc
+                                    .layout
+                                    .brightness_monitor_sliders
+                                    .iter()
+                                    .find(|(id, _, _, _, _)| id == &drag_id)
+                                {
+                                    let pct =
+                                        (((x - tr.left) / (tr.right - tr.left)).clamp(0.0, 1.0)
+                                            * 100.0)
+                                            .round() as u32;
+                                    if drag_id == "__all__" {
+                                        st.brightness.set_all_percent(pct);
+                                    } else {
+                                        st.brightness.set_monitor_percent(&drag_id, pct);
+                                    }
                                     dirty = true;
                                 }
                             } else {
-                                let mut ht = None;
-                                for tile in &uc.layout.tiles {
-                                    if rect_contains(&tile.rect, x, y) {
-                                        ht = Some(tile.id.clone());
-                                        break;
+                                if uc.subview != ControlsSubView::Main {
+                                    let mut hk = None;
+                                    match uc.subview {
+                                        ControlsSubView::AudioOutputs => {
+                                            for (id, _, _, rect) in &uc.layout.audio_device_rects {
+                                                if rect_contains(rect, x, y) {
+                                                    hk = Some(id.clone());
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                        ControlsSubView::Bluetooth => {
+                                            for (addr, rect) in &uc.layout.bt_device_rects {
+                                                if rect_contains(rect, x, y) {
+                                                    hk = Some(addr.to_string());
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                        ControlsSubView::Wifi => {
+                                            for (ssid, rect) in &uc.layout.wifi_net_rects {
+                                                if rect_contains(rect, x, y) {
+                                                    hk = Some(ssid.clone());
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                        ControlsSubView::Brightness | ControlsSubView::Main => {}
+                                    }
+                                    if hk != uc.hover_subview_key {
+                                        uc.hover_subview_key = hk;
+                                        dirty = true;
+                                    }
+                                } else {
+                                    let mut ht = None;
+                                    for tile in &uc.layout.tiles {
+                                        if rect_contains(&tile.rect, x, y) {
+                                            ht = Some(tile.id.clone());
+                                            break;
+                                        }
+                                    }
+                                    if ht != uc.hover_tile {
+                                        uc.hover_tile = ht;
+                                        dirty = true;
                                     }
                                 }
-                                if ht != uc.hover_tile {
-                                    uc.hover_tile = ht;
-                                    dirty = true;
+
+                                if uc.layout.apps_rect.is_some() {
+                                    for &(abs, ref rr) in &uc.layout.apps_row_rects {
+                                        if rect_contains(rr, x, y) && uc.apps_selected != abs {
+                                            uc.apps_selected = abs;
+                                            dirty = true;
+                                        }
+                                    }
+                                    let hp = uc
+                                        .layout
+                                        .apps_power_rects
+                                        .iter()
+                                        .find(|(_, r)| rect_contains(r, x, y))
+                                        .map(|(a, _)| *a);
+                                    if hp != uc.apps_hover_power {
+                                        uc.apps_hover_power = hp;
+                                        dirty = true;
+                                    }
+                                }
+
+                                if uc.layout.tray_rect.is_some() {
+                                    let th = uc
+                                        .layout
+                                        .tray_item_rects
+                                        .iter()
+                                        .find(|(_, r)| rect_contains(r, x, y))
+                                        .map(|(idx, _)| *idx);
+                                    if th != uc.tray_hover {
+                                        uc.tray_hover = th;
+                                        dirty = true;
+                                    }
                                 }
                             }
                         }
                         if dirty {
                             st.redraw_unified_center();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            let x_px = (lparam.0 & 0xFFFF) as i16 as f32;
+            let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            APP_STATE.with(|s| {
+                if let Ok(mut b) = s.try_borrow_mut() {
+                    if let Some(st) = b.as_mut() {
+                        let apps = st.start_apps.lock().map(|g| g.clone()).unwrap_or_default();
+                        let pins = st.config.start_menu.pinned_apps.clone();
+                        let mut app_hit: Option<(StartAppEntry, bool, isize)> = None;
+                        let mut tray_hit: Option<(TrayAppItem, isize)> = None;
+                        if let Some(uc) = st.unified_center.as_ref() {
+                            let x = x_px / uc.scale;
+                            let y = y_px / uc.scale;
+                            let owner = uc.owner_dock_key.unwrap_or(0);
+                            if let Some(&(abs, _)) = uc
+                                .layout
+                                .apps_row_rects
+                                .iter()
+                                .find(|(_, r)| rect_contains(r, x, y))
+                            {
+                                let filtered = filter_start_apps(&apps, &uc.apps_query, &pins);
+                                if let Some(entry) = filtered.get(abs) {
+                                    let is_pinned = pins.iter().any(|p| {
+                                        p.eq_ignore_ascii_case(&entry.lnk_path)
+                                            || p.eq_ignore_ascii_case(&entry.name)
+                                    });
+                                    app_hit = Some(((*entry).clone(), is_pinned, owner));
+                                }
+                            } else if let Some(&(tidx, _)) = uc
+                                .layout
+                                .tray_item_rects
+                                .iter()
+                                .find(|(_, r)| rect_contains(r, x, y))
+                            {
+                                if let Some(item) = uc.tray_items.get(tidx).cloned() {
+                                    tray_hit = Some((item, owner));
+                                }
+                            }
+                        }
+
+                        if let Some((app, is_pinned, owner)) = app_hit {
+                            let mon = st
+                                .docks
+                                .get(&owner)
+                                .map(|d| d.monitor.clone())
+                                .or_else(|| enumerate_monitors().into_iter().next());
+                            if let Some(mon) = mon {
+                                let mut pt = POINT::default();
+                                let _ = GetCursorPos(&mut pt);
+                                let mut entries = vec![ContextMenuEntry::Action(ContextMenuItem {
+                                    id: START_CTX_OPEN,
+                                    label: "Open".into(),
+                                    icon: ContextMenuIcon::Open,
+                                    checked: None,
+                                    danger: false,
+                                    shortcut: None,
+                                })];
+                                if app.kind == StartEntryKind::App {
+                                    entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                                        id: START_CTX_PIN_START,
+                                        label: if is_pinned {
+                                            "Unpin from Top".into()
+                                        } else {
+                                            "Pin to Top".into()
+                                        },
+                                        icon: ContextMenuIcon::Pin,
+                                        checked: None,
+                                        danger: false,
+                                        shortcut: None,
+                                    }));
+                                    if !app.lnk_path.starts_with("shell:") {
+                                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                                            id: START_CTX_PIN_DOCK,
+                                            label: "Pin to Dock".into(),
+                                            icon: ContextMenuIcon::NewWindow,
+                                            checked: None,
+                                            danger: false,
+                                            shortcut: None,
+                                        }));
+                                    }
+                                    entries.push(ContextMenuEntry::Separator);
+                                    entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                                        id: START_CTX_UNINSTALL,
+                                        label: "Uninstall".into(),
+                                        icon: ContextMenuIcon::Trash,
+                                        checked: None,
+                                        danger: true,
+                                        shortcut: None,
+                                    }));
+                                }
+                                st.show_context_menu(
+                                    entries,
+                                    ContextMenuTarget::StartApp { app, is_pinned },
+                                    pt,
+                                    mon,
+                                    false,
+                                );
+                            }
+                        } else if let Some((item, owner)) = tray_hit {
+                            let mon = st
+                                .docks
+                                .get(&owner)
+                                .map(|d| d.monitor.clone())
+                                .or_else(|| enumerate_monitors().into_iter().next());
+                            if let Some(mon) = mon {
+                                let mut pt = POINT::default();
+                                let _ = GetCursorPos(&mut pt);
+                                let mut entries = vec![
+                                    ContextMenuEntry::Action(ContextMenuItem {
+                                        id: TRAY_CTX_OPEN,
+                                        label: if item.is_riceland {
+                                            "Open Riceland Studio".into()
+                                        } else {
+                                            format!("Open {}", item.name)
+                                        },
+                                        icon: ContextMenuIcon::Open,
+                                        checked: None,
+                                        danger: false,
+                                        shortcut: None,
+                                    }),
+                                    ContextMenuEntry::Action(ContextMenuItem {
+                                        id: TRAY_CTX_NATIVE,
+                                        label: "Open Windows Tray".into(),
+                                        icon: ContextMenuIcon::Taskbar,
+                                        checked: None,
+                                        danger: false,
+                                        shortcut: None,
+                                    }),
+                                ];
+                                if !item.is_riceland {
+                                    entries.push(ContextMenuEntry::Separator);
+                                    entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                                        id: TRAY_CTX_KILL,
+                                        label: "End Background Process".into(),
+                                        icon: ContextMenuIcon::Close,
+                                        checked: None,
+                                        danger: true,
+                                        shortcut: None,
+                                    }));
+                                }
+                                st.show_context_menu(
+                                    entries,
+                                    ContextMenuTarget::TrayApp { item },
+                                    pt,
+                                    mon,
+                                    false,
+                                );
+                            }
                         }
                     }
                 }
@@ -4517,8 +5423,18 @@ unsafe extern "system" fn unified_center_wndproc(
             enum UnifiedClick {
                 None,
                 Redraw,
-                ToggleAudioPicker,
+                ResizeAndRedraw,
                 SelectAudioDevice(String),
+                ToggleBtDevice(
+                    crate::control_center::BluetoothDeviceEntry,
+                    Arc<Mutex<BluetoothListState>>,
+                ),
+                ToggleWifiNet(
+                    crate::control_center::WifiNetworkEntry,
+                    Arc<Mutex<WifiListState>>,
+                ),
+                ScanBt(Arc<Mutex<BluetoothListState>>),
+                ScanWifi(Arc<Mutex<WifiListState>>),
                 Tile(
                     String,
                     Vec<riceland_core::CustomQuickToggle>,
@@ -4527,6 +5443,11 @@ unsafe extern "system" fn unified_center_wndproc(
                 ClearAll(Arc<Mutex<NotificationState>>),
                 OpenAccessSettings,
                 Dismiss(u32, Arc<Mutex<NotificationState>>),
+                LaunchApp(StartAppEntry),
+                Power(PowerAction),
+                TrayActivate(TrayAppItem),
+                MediaAct(MediaAction),
+                MediaSeek(f64),
             }
             let mut action = UnifiedClick::None;
             let mut owner_key_for_resize: Option<isize> = None;
@@ -4536,17 +5457,31 @@ unsafe extern "system" fn unified_center_wndproc(
                 if let Ok(mut b) = s.try_borrow_mut() {
                     if let Some(st) = b.as_mut() {
                         let ns = st.current_notifs();
+                        let bt = st.current_bt();
+                        let wifi = st.current_wifi();
+                        let media = st.current_media();
                         let status_arc = st.system_status.clone();
                         let notif_arc = st.notif_state.clone();
+                        let bt_arc = st.bt_state.clone();
+                        let wifi_arc = st.wifi_state.clone();
                         let custom_toggles = st.config.control_center.custom_toggles.clone();
+                        let all_apps = st.start_apps.lock().map(|g| g.clone()).unwrap_or_default();
+                        let pins = st.config.start_menu.pinned_apps.clone();
+
                         if let Some(uc) = st.unified_center.as_mut() {
                             if uc.dragging_volume {
                                 uc.dragging_volume = false;
                                 let _ = ReleaseCapture();
                                 return;
                             }
+                            if uc.dragging_brightness.is_some() {
+                                uc.dragging_brightness = None;
+                                let _ = ReleaseCapture();
+                                return;
+                            }
                             let x = x_px / uc.scale;
                             let y = y_px / uc.scale;
+
                             if uc.layout.mute_rect.is_some_and(|r| rect_contains(&r, x, y)) {
                                 uc.audio = toggle_mute();
                                 action = UnifiedClick::Redraw;
@@ -4555,14 +5490,56 @@ unsafe extern "system" fn unified_center_wndproc(
                                 .audio_picker_btn_rect
                                 .is_some_and(|r| rect_contains(&r, x, y))
                             {
-                                uc.audio_picker_open = !uc.audio_picker_open;
-                                uc.audio_scroll_offset = 0;
-                                if uc.audio_picker_open {
+                                uc.subview = if uc.subview == ControlsSubView::AudioOutputs {
+                                    ControlsSubView::Main
+                                } else {
                                     uc.audio_devices = list_audio_output_devices();
-                                }
-                                uc.hover_audio_device = None;
+                                    ControlsSubView::AudioOutputs
+                                };
+                                uc.subview_scroll = 0;
+                                uc.hover_subview_key = None;
                                 owner_key_for_resize = uc.owner_dock_key;
-                                action = UnifiedClick::ToggleAudioPicker;
+                                action = UnifiedClick::ResizeAndRedraw;
+                            } else if uc
+                                .layout
+                                .brightness_picker_btn_rect
+                                .is_some_and(|r| rect_contains(&r, x, y))
+                            {
+                                uc.subview = if uc.subview == ControlsSubView::Brightness {
+                                    ControlsSubView::Main
+                                } else {
+                                    st.brightness.refresh_async();
+                                    ControlsSubView::Brightness
+                                };
+                                uc.subview_scroll = 0;
+                                uc.hover_subview_key = None;
+                                owner_key_for_resize = uc.owner_dock_key;
+                                action = UnifiedClick::ResizeAndRedraw;
+                            } else if uc.subview != ControlsSubView::Main
+                                && uc
+                                    .layout
+                                    .subview_back_rect
+                                    .is_some_and(|r| rect_contains(&r, x, y))
+                            {
+                                uc.subview = ControlsSubView::Main;
+                                uc.subview_scroll = 0;
+                                uc.hover_subview_key = None;
+                                owner_key_for_resize = uc.owner_dock_key;
+                                action = UnifiedClick::ResizeAndRedraw;
+                            } else if uc.subview != ControlsSubView::Main
+                                && uc
+                                    .layout
+                                    .subview_scan_rect
+                                    .is_some_and(|r| rect_contains(&r, x, y))
+                            {
+                                if uc.subview == ControlsSubView::Bluetooth {
+                                    action = UnifiedClick::ScanBt(bt_arc.clone());
+                                } else if uc.subview == ControlsSubView::Wifi {
+                                    action = UnifiedClick::ScanWifi(wifi_arc.clone());
+                                } else if uc.subview == ControlsSubView::Brightness {
+                                    st.brightness.refresh_async();
+                                    action = UnifiedClick::Redraw;
+                                }
                             } else if uc
                                 .layout
                                 .silent_btn_rect
@@ -4611,7 +5588,12 @@ unsafe extern "system" fn unified_center_wndproc(
                                     .is_some_and(|r| rect_contains(&r, x, y))
                             {
                                 action = UnifiedClick::OpenAccessSettings;
-                            } else if uc.audio_picker_open {
+                            } else if uc.subview == ControlsSubView::AudioOutputs
+                                && uc
+                                    .layout
+                                    .controls_rect
+                                    .is_some_and(|cr| rect_contains(&cr, x, y))
+                            {
                                 for (dev_id, _, _, rect) in &uc.layout.audio_device_rects {
                                     if rect_contains(rect, x, y) {
                                         owner_key_for_resize = uc.owner_dock_key;
@@ -4619,9 +5601,65 @@ unsafe extern "system" fn unified_center_wndproc(
                                         break;
                                     }
                                 }
+                            } else if uc.subview == ControlsSubView::Bluetooth
+                                && uc
+                                    .layout
+                                    .controls_rect
+                                    .is_some_and(|cr| rect_contains(&cr, x, y))
+                            {
+                                for (addr, rect) in &uc.layout.bt_device_rects {
+                                    if rect_contains(rect, x, y) {
+                                        if let Some(dev) =
+                                            bt.devices.iter().find(|d| d.address == *addr)
+                                        {
+                                            action = UnifiedClick::ToggleBtDevice(
+                                                dev.clone(),
+                                                bt_arc.clone(),
+                                            );
+                                        }
+                                        break;
+                                    }
+                                }
+                            } else if uc.subview == ControlsSubView::Wifi
+                                && uc
+                                    .layout
+                                    .controls_rect
+                                    .is_some_and(|cr| rect_contains(&cr, x, y))
+                            {
+                                for (ssid, rect) in &uc.layout.wifi_net_rects {
+                                    if rect_contains(rect, x, y) {
+                                        if let Some(net) =
+                                            wifi.networks.iter().find(|n| n.ssid == *ssid)
+                                        {
+                                            action = UnifiedClick::ToggleWifiNet(
+                                                net.clone(),
+                                                wifi_arc.clone(),
+                                            );
+                                        }
+                                        break;
+                                    }
+                                }
                             } else {
                                 for tile in &uc.layout.tiles {
-                                    if rect_contains(&tile.rect, x, y) {
+                                    if tile.chevron_rect.is_some_and(|cr| rect_contains(&cr, x, y))
+                                    {
+                                        if tile.id == "wifi" {
+                                            uc.subview = ControlsSubView::Wifi;
+                                            uc.subview_scroll = 0;
+                                            uc.hover_subview_key = None;
+                                            owner_key_for_resize = uc.owner_dock_key;
+                                            refresh_wifi_async(wifi_arc.clone(), false);
+                                            action = UnifiedClick::ResizeAndRedraw;
+                                        } else if tile.id == "bluetooth" {
+                                            uc.subview = ControlsSubView::Bluetooth;
+                                            uc.subview_scroll = 0;
+                                            uc.hover_subview_key = None;
+                                            owner_key_for_resize = uc.owner_dock_key;
+                                            refresh_bluetooth_async(bt_arc.clone(), false);
+                                            action = UnifiedClick::ResizeAndRedraw;
+                                        }
+                                        break;
+                                    } else if rect_contains(&tile.rect, x, y) {
                                         let id = tile.id.clone();
                                         uc.pressed_tile = Some((id.clone(), Instant::now()));
                                         if tile_is_async_toggle(&id) {
@@ -4636,23 +5674,85 @@ unsafe extern "system" fn unified_center_wndproc(
                                         break;
                                     }
                                 }
-                                if matches!(action, UnifiedClick::None) && ns.access_allowed {
-                                    for (i, item) in ns
-                                        .items
-                                        .iter()
-                                        .skip(uc.scroll_offset)
-                                        .take(uc.layout.visible_notif_cards)
-                                        .enumerate()
-                                    {
-                                        if let Some(xr) = uc.layout.dismiss_rects.get(i) {
-                                            if rect_contains(xr, x, y) {
-                                                action = UnifiedClick::Dismiss(
-                                                    item.id,
-                                                    notif_arc.clone(),
-                                                );
-                                                break;
-                                            }
+                            }
+
+                            if matches!(action, UnifiedClick::None) && ns.access_allowed {
+                                for (i, item) in ns
+                                    .items
+                                    .iter()
+                                    .skip(uc.scroll_offset)
+                                    .take(uc.layout.visible_notif_cards)
+                                    .enumerate()
+                                {
+                                    if let Some(xr) = uc.layout.dismiss_rects.get(i) {
+                                        if rect_contains(xr, x, y) {
+                                            action =
+                                                UnifiedClick::Dismiss(item.id, notif_arc.clone());
+                                            break;
                                         }
+                                    }
+                                }
+                            }
+
+                            if matches!(action, UnifiedClick::None) {
+                                if let Some(&(abs, _)) = uc
+                                    .layout
+                                    .apps_row_rects
+                                    .iter()
+                                    .find(|(_, r)| rect_contains(r, x, y))
+                                {
+                                    let filtered =
+                                        filter_start_apps(&all_apps, &uc.apps_query, &pins);
+                                    if let Some(entry) = filtered.get(abs) {
+                                        action = UnifiedClick::LaunchApp((*entry).clone());
+                                    }
+                                } else if let Some(&(pwr, _)) = uc
+                                    .layout
+                                    .apps_power_rects
+                                    .iter()
+                                    .find(|(_, r)| rect_contains(r, x, y))
+                                {
+                                    if pwr == PowerAction::PowerMenu {
+                                        owner_key_for_resize = uc.owner_dock_key;
+                                        action = UnifiedClick::Power(PowerAction::PowerMenu);
+                                    } else {
+                                        uc.apps_confirm_power = None;
+                                        action = UnifiedClick::Power(pwr);
+                                    }
+                                } else if let Some(&(tidx, _)) = uc
+                                    .layout
+                                    .tray_item_rects
+                                    .iter()
+                                    .find(|(_, r)| rect_contains(r, x, y))
+                                {
+                                    if let Some(item) = uc.tray_items.get(tidx).cloned() {
+                                        action = UnifiedClick::TrayActivate(item);
+                                    }
+                                } else if uc
+                                    .layout
+                                    .media_prev_rect
+                                    .is_some_and(|r| rect_contains(&r, x, y))
+                                {
+                                    action = UnifiedClick::MediaAct(MediaAction::Prev);
+                                } else if uc
+                                    .layout
+                                    .media_play_rect
+                                    .is_some_and(|r| rect_contains(&r, x, y))
+                                {
+                                    action = UnifiedClick::MediaAct(MediaAction::PlayPause);
+                                } else if uc
+                                    .layout
+                                    .media_next_rect
+                                    .is_some_and(|r| rect_contains(&r, x, y))
+                                {
+                                    action = UnifiedClick::MediaAct(MediaAction::Next);
+                                } else if let Some(sr) = uc.layout.media_seek_rect {
+                                    if media.can_seek && rect_contains(&sr, x, y) {
+                                        let frac =
+                                            ((x - sr.left) / (sr.right - sr.left)).clamp(0.0, 1.0);
+                                        action = UnifiedClick::MediaSeek(
+                                            frac as f64 * media.duration_secs,
+                                        );
                                     }
                                 }
                             }
@@ -4665,7 +5765,7 @@ unsafe extern "system" fn unified_center_wndproc(
 
                         match &action {
                             UnifiedClick::Redraw => st.redraw_unified_center(),
-                            UnifiedClick::ToggleAudioPicker => {
+                            UnifiedClick::ResizeAndRedraw => {
                                 if let Some(k) = owner_key_for_resize {
                                     st.position_and_resize_unified_center(k);
                                 }
@@ -4676,17 +5776,28 @@ unsafe extern "system" fn unified_center_wndproc(
                                 if let Some(uc) = st.unified_center.as_mut() {
                                     uc.audio = read_audio_state();
                                     uc.audio_devices = list_audio_output_devices();
-                                    uc.audio_picker_open = false;
-                                    uc.audio_scroll_offset = 0;
-                                    uc.hover_audio_device = None;
+                                    uc.subview = ControlsSubView::Main;
+                                    uc.subview_scroll = 0;
+                                    uc.hover_subview_key = None;
                                 }
                                 if let Some(k) = owner_key_for_resize {
                                     st.position_and_resize_unified_center(k);
                                 }
                                 st.redraw_unified_center();
                             }
-                            UnifiedClick::OpenAccessSettings => {
+                            UnifiedClick::Power(PowerAction::PowerMenu) => {
+                                st.show_power_menu(owner_key_for_resize);
+                            }
+                            UnifiedClick::OpenAccessSettings
+                            | UnifiedClick::LaunchApp(_)
+                            | UnifiedClick::Power(_) => {
                                 st.hide_unified_center();
+                            }
+                            UnifiedClick::TrayActivate(item) => {
+                                st.hide_unified_center();
+                                if item.is_riceland {
+                                    st.open_settings_gui();
+                                }
                             }
                             _ => {}
                         }
@@ -4707,11 +5818,24 @@ unsafe extern "system" fn unified_center_wndproc(
                         });
                     }
                 }
+                UnifiedClick::ToggleBtDevice(dev, arc) => toggle_bluetooth_device_async(dev, arc),
+                UnifiedClick::ToggleWifiNet(net, arc) => toggle_wifi_network_async(net, arc),
+                UnifiedClick::ScanBt(arc) => refresh_bluetooth_async(arc, true),
+                UnifiedClick::ScanWifi(arc) => refresh_wifi_async(arc, true),
                 UnifiedClick::ClearAll(arc) => clear_all_notifications(arc),
                 UnifiedClick::Dismiss(id, arc) => dismiss_notification(id, arc),
                 UnifiedClick::OpenAccessSettings => open_notification_access_settings(),
+                UnifiedClick::LaunchApp(app) => launch_start_app(&app),
+                UnifiedClick::Power(act) => execute_power_action(act),
+                UnifiedClick::TrayActivate(item) => {
+                    if !item.is_riceland {
+                        activate_tray_app(&item);
+                    }
+                }
+                UnifiedClick::MediaAct(act) => trigger_media_action(act),
+                UnifiedClick::MediaSeek(pos) => seek_media_to(pos),
                 UnifiedClick::Redraw
-                | UnifiedClick::ToggleAudioPicker
+                | UnifiedClick::ResizeAndRedraw
                 | UnifiedClick::SelectAudioDevice(_)
                 | UnifiedClick::None => {}
             }
@@ -5658,6 +6782,7 @@ unsafe extern "system" fn dock_wndproc(
                         let mut widget_changed = false;
                         let mut new_widget = HoverWidget::None;
 
+                        let hover_expand_enabled = st.config.layout.hover_expand;
                         if let Some(dock) = st.docks.get_mut(&key) {
                             if !dock.tracking_mouse {
                                 let mut tme = TRACKMOUSEEVENT {
@@ -5668,6 +6793,14 @@ unsafe extern "system" fn dock_wndproc(
                                 };
                                 let _ = TrackMouseEvent(&mut tme);
                                 dock.tracking_mouse = true;
+                            }
+                            if !dock.is_expanded
+                                && hover_expand_enabled
+                                && !dock.is_fullscreen_hidden
+                            {
+                                dock.is_expanded = true;
+                                dock.collapse_deadline = None;
+                                start_anim = true;
                             }
                             if dock.is_expanded {
                                 let x_dip = (x_px - dock.visible_client_rect.left as f32)
@@ -5692,6 +6825,14 @@ unsafe extern "system" fn dock_wndproc(
                                     .is_some_and(|sr| rect_contains(&sr, x_dip, y_dip))
                                 {
                                     new_widget = HoverWidget::Start;
+                                } else if let Some((cidx, _)) = dock
+                                    .layout
+                                    .custom_menu_rects
+                                    .iter()
+                                    .enumerate()
+                                    .find(|(_, (_, _, cr))| rect_contains(cr, x_dip, y_dip))
+                                {
+                                    new_widget = HoverWidget::CustomMenu(cidx);
                                 } else if let Some(ref m) = dock.layout.media {
                                     if rect_contains(&m.prev, x_dip, y_dip) {
                                         new_widget = HoverWidget::MediaPrev;
@@ -5759,6 +6900,15 @@ unsafe extern "system" fn dock_wndproc(
                             if dock.hover_widget != HoverWidget::None {
                                 dock.hover_widget = HoverWidget::None;
                                 widget_changed = true;
+                            }
+                        }
+                        if let Some(wp) = st.window_preview.as_mut() {
+                            if wp
+                                .pending_target
+                                .as_ref()
+                                .is_some_and(|(dk, _, _)| *dk == key)
+                            {
+                                wp.pending_target = None;
                             }
                         }
                         if widget_changed {
@@ -5898,6 +7048,7 @@ unsafe extern "system" fn dock_wndproc(
             enum ClickResult {
                 None,
                 StartMenu,
+                CustomMenu(String),
                 ToggleMediaCard,
                 MediaAction(MediaAction),
                 App(DockItem),
@@ -5925,6 +7076,13 @@ unsafe extern "system" fn dock_wndproc(
                                 .is_some_and(|sr| rect_contains(&sr, x_dip, y_dip))
                             {
                                 res = ClickResult::StartMenu;
+                            } else if let Some((cid, _, _)) = dock
+                                .layout
+                                .custom_menu_rects
+                                .iter()
+                                .find(|(_, _, cr)| rect_contains(cr, x_dip, y_dip))
+                            {
+                                res = ClickResult::CustomMenu(cid.clone());
                             } else if let Some(ref m) = dock.layout.media {
                                 if rect_contains(&m.prev, x_dip, y_dip) {
                                     res = ClickResult::MediaAction(MediaAction::Prev);
@@ -5980,6 +7138,15 @@ unsafe extern "system" fn dock_wndproc(
                         if let Ok(mut b) = s.try_borrow_mut() {
                             if let Some(st) = b.as_mut() {
                                 st.toggle_start_menu_for_dock(key);
+                            }
+                        }
+                    });
+                }
+                ClickResult::CustomMenu(cid) => {
+                    APP_STATE.with(|s| {
+                        if let Ok(mut b) = s.try_borrow_mut() {
+                            if let Some(st) = b.as_mut() {
+                                st.toggle_custom_menu_for_dock(key, &cid);
                             }
                         }
                     });
@@ -6092,6 +7259,7 @@ enum DockRightClickZone {
     EmptyBar,
     App(DockItem),
     Start,
+    CustomMenu(String, String),
     Media,
     Usage,
     Tray,
@@ -6128,6 +7296,20 @@ unsafe fn handle_dock_right_click(_hwnd: HWND, key: isize, x_px: f32, y_px: f32)
                             .is_some_and(|r| rect_contains(r, x_dip, y_dip))
                         {
                             zone = DockRightClickZone::Start;
+                        } else if let Some((cid, _, _)) = dock
+                            .layout
+                            .custom_menu_rects
+                            .iter()
+                            .find(|(_, _, r)| rect_contains(r, x_dip, y_dip))
+                        {
+                            let label = st
+                                .config
+                                .dock_menus
+                                .iter()
+                                .find(|m| m.id == *cid)
+                                .map(|m| m.label.clone())
+                                .unwrap_or_else(|| "Menu".into());
+                            zone = DockRightClickZone::CustomMenu(cid.clone(), label);
                         } else if dock
                             .layout
                             .media
@@ -6165,6 +7347,7 @@ unsafe fn handle_dock_right_click(_hwnd: HWND, key: isize, x_px: f32, y_px: f32)
 
                 let mut entries: Vec<ContextMenuEntry> = Vec::new();
                 let mut hit_item: Option<DockItem> = None;
+                let mut custom_menu_id: Option<String> = None;
 
                 match zone {
                     DockRightClickZone::App(item) => {
@@ -6316,6 +7499,25 @@ unsafe fn handle_dock_right_click(_hwnd: HWND, key: isize, x_px: f32, y_px: f32)
                             danger: false,
                             shortcut: None,
                         }));
+                    }
+                    DockRightClickZone::CustomMenu(cid, label) => {
+                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                            id: CTX_OPEN_CUSTOM_MENU,
+                            label: format!("Open {label}"),
+                            icon: ContextMenuIcon::Open,
+                            checked: None,
+                            danger: false,
+                            shortcut: None,
+                        }));
+                        entries.push(ContextMenuEntry::Action(ContextMenuItem {
+                            id: CTX_SETTINGS,
+                            label: "Configure in Studio".into(),
+                            icon: ContextMenuIcon::Sliders,
+                            checked: None,
+                            danger: false,
+                            shortcut: None,
+                        }));
+                        custom_menu_id = Some(cid);
                     }
                     DockRightClickZone::Media => {
                         entries.push(ContextMenuEntry::Action(ContextMenuItem {
@@ -6494,6 +7696,7 @@ unsafe fn handle_dock_right_click(_hwnd: HWND, key: isize, x_px: f32, y_px: f32)
                     ContextMenuTarget::Dock {
                         dock_key: key,
                         hit_item,
+                        custom_menu_id,
                     },
                     pt,
                     mon,

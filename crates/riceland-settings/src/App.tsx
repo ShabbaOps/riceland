@@ -3,7 +3,10 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { GripVertical } from "lucide-react";
 import type {
+  ControlCenterLayoutConfig,
+  DockMenuButton,
   DockModule,
+  MenuButtonIcon,
   PanelBlock,
   PanelLayoutMode,
   RicelandConfig,
@@ -13,6 +16,7 @@ import type {
 } from "./types";
 import {
   ALL_BLOCKS,
+  APPS_HUB_LAYOUT,
   BAR_MODULE_META,
   BUILTIN_TILES,
   hexWithAlpha,
@@ -44,6 +48,7 @@ export default function App() {
   const saveTimerRef = useRef<number | null>(null);
   const pendingSaveRef = useRef<RicelandConfig | null>(null);
   const [selectedMod, setSelectedMod] = useState<DockModule | null>(null);
+  const [selectedMenuId, setSelectedMenuId] = useState<string>("start");
   const [confirmReset, setConfirmReset] = useState(false);
 
   const [jsonText, setJsonText] = useState("");
@@ -71,7 +76,11 @@ export default function App() {
   const dropHandlersRef = useRef<{
     moveBarMod: (fromMod: DockModule, toMod?: DockModule) => void;
     enableViz: () => void;
-    dropBlock: (block: PanelBlock, side: "left" | "right", before?: PanelBlock) => void;
+    dropBlock: (
+      block: PanelBlock,
+      side: "left" | "right" | "third",
+      before?: PanelBlock
+    ) => void;
     reorderTile: (fromId: string, toId: string) => void;
     reorderPin: (fromId: string, toId: string) => void;
   } | null>(null);
@@ -161,13 +170,13 @@ export default function App() {
         const card = el.closest("[data-drop-card]") as HTMLElement | null;
         if (card?.dataset.dropCard && card.dataset.dropSide) {
           const target = card.dataset.dropCard as PanelBlock;
-          const side = card.dataset.dropSide as "left" | "right";
+          const side = card.dataset.dropSide as "left" | "right" | "third";
           if (target !== cur.payload.id) handlers.dropBlock(cur.payload.id, side, target);
           return;
         }
         const col = el.closest("[data-drop-col]") as HTMLElement | null;
         if (col?.dataset.dropCol) {
-          handlers.dropBlock(cur.payload.id, col.dataset.dropCol as "left" | "right");
+          handlers.dropBlock(cur.payload.id, col.dataset.dropCol as "left" | "right" | "third");
         }
       } else if (cur.payload.kind === "tile") {
         const tile = el.closest("[data-drop-tile]") as HTMLElement | null;
@@ -202,6 +211,20 @@ export default function App() {
 
   useEffect(() => {
     loadSnapshot();
+    const syncExternal = () => {
+      if (pendingSaveRef.current === null && saveTimerRef.current === null) {
+        loadSnapshot();
+      }
+    };
+    const onVis = () => {
+      if (document.visibilityState === "visible") syncExternal();
+    };
+    window.addEventListener("focus", syncExternal);
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.removeEventListener("focus", syncExternal);
+      document.removeEventListener("visibilitychange", onVis);
+    };
   }, []);
 
   const flashStatus = (msg: string, ms = 1200) => {
@@ -209,7 +232,7 @@ export default function App() {
     setTimeout(() => setStatus(null), ms);
   };
 
-  function persist(next: RicelandConfig) {
+  function persist(next: RicelandConfig, fromJson = false) {
     setConfig(next);
     setJsonText(JSON.stringify(next, null, 2));
     pendingSaveRef.current = next;
@@ -219,7 +242,7 @@ export default function App() {
         const latest = pendingSaveRef.current;
         pendingSaveRef.current = null;
         if (latest) {
-          await invoke("save_config", { config: latest });
+          await invoke("save_config", { config: latest, fromJson });
           flashStatus("Saved");
         }
       }, 40);
@@ -307,7 +330,7 @@ export default function App() {
     try {
       const parsed = JSON.parse(jsonText) as RicelandConfig;
       setJsonErr(null);
-      await persist(parsed);
+      await persist(parsed, true);
     } catch (e) {
       setJsonErr(String(e));
     }
@@ -445,86 +468,190 @@ export default function App() {
     setNewArgs("");
   };
 
-  const enabledBlocks = config.control_center.layout.enabled_blocks ?? ALL_BLOCKS;
+  const dockMenus = config.dock_menus ?? [];
+  const activeMenuLayout: ControlCenterLayoutConfig =
+    selectedMenuId === "start"
+      ? config.start_menu.layout ?? APPS_HUB_LAYOUT
+      : selectedMenuId === "clock"
+        ? config.control_center.layout
+        : dockMenus.find((m) => m.id === selectedMenuId)?.layout ??
+          config.control_center.layout;
 
-  const getVisualColumns = (): { left: PanelBlock[]; right: PanelBlock[] } => {
+  const enabledBlocks = activeMenuLayout.enabled_blocks ?? ALL_BLOCKS;
+
+  const getVisualColumns = (): {
+    left: PanelBlock[];
+    right: PanelBlock[];
+    third: PanelBlock[];
+  } => {
     const enabledSet = new Set(enabledBlocks);
-    if (config.control_center.layout.mode === "stack") {
+    if (activeMenuLayout.mode === "stack") {
       const ordered = [
-        ...config.control_center.layout.stack_order.filter((b) => enabledSet.has(b)),
-        ...enabledBlocks.filter(
-          (b) => !config.control_center.layout.stack_order.includes(b)
-        ),
+        ...activeMenuLayout.stack_order.filter((b) => enabledSet.has(b)),
+        ...enabledBlocks.filter((b) => !activeMenuLayout.stack_order.includes(b)),
       ];
-      return { left: ordered, right: [] };
+      return { left: ordered, right: [], third: [] };
     }
-    const left = config.control_center.layout.grid_left.filter((b) => enabledSet.has(b));
-    const right = config.control_center.layout.grid_right.filter(
+    const left = activeMenuLayout.grid_left.filter((b) => enabledSet.has(b));
+    const right = activeMenuLayout.grid_right.filter(
       (b) => enabledSet.has(b) && !left.includes(b)
     );
+    const third = (activeMenuLayout.grid_third ?? []).filter(
+      (b) => enabledSet.has(b) && !left.includes(b) && !right.includes(b)
+    );
     for (const b of enabledBlocks) {
-      if (!left.includes(b) && !right.includes(b)) {
-        if (left.length < 2) left.push(b);
+      if (!left.includes(b) && !right.includes(b) && !third.includes(b)) {
+        if (left.length <= right.length) left.push(b);
         else right.push(b);
       }
     }
-    return { left, right };
+    return { left, right, third };
+  };
+
+  const commitLayoutForSelectedMenu = (nextLayout: ControlCenterLayoutConfig) => {
+    if (selectedMenuId === "start") {
+      persist({
+        ...config,
+        start_menu: { ...config.start_menu, layout: nextLayout },
+      });
+    } else if (selectedMenuId === "clock") {
+      persist({
+        ...config,
+        control_center: { ...config.control_center, layout: nextLayout },
+      });
+    } else {
+      persist({
+        ...config,
+        dock_menus: dockMenus.map((m) =>
+          m.id === selectedMenuId ? { ...m, layout: nextLayout } : m
+        ),
+      });
+    }
   };
 
   const commitColumns = (
     left: PanelBlock[],
     right: PanelBlock[],
+    third: PanelBlock[],
     nextEnabled: PanelBlock[]
   ) => {
     const cleanLeft = left.filter((b) => nextEnabled.includes(b));
     const cleanRight = right.filter(
       (b) => nextEnabled.includes(b) && !cleanLeft.includes(b)
     );
-    const mode: PanelLayoutMode =
-      cleanLeft.length > 0 && cleanRight.length > 0 ? "grid2x2" : "stack";
+    const cleanThird = third.filter(
+      (b) =>
+        nextEnabled.includes(b) && !cleanLeft.includes(b) && !cleanRight.includes(b)
+    );
+    const nonEmptyCount =
+      (cleanLeft.length > 0 ? 1 : 0) +
+      (cleanRight.length > 0 ? 1 : 0) +
+      (cleanThird.length > 0 ? 1 : 0);
+    const mode: PanelLayoutMode = nonEmptyCount >= 2 ? "grid2x2" : "stack";
+    commitLayoutForSelectedMenu({
+      mode,
+      enabled_blocks: nextEnabled,
+      stack_order: [...cleanLeft, ...cleanRight, ...cleanThird],
+      grid_left: cleanLeft,
+      grid_right: cleanRight,
+      grid_third: cleanThird,
+    });
+  };
+
+  const addDockMenu = (label: string, icon: MenuButtonIcon) => {
+    const id =
+      "menu-" +
+      label
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-") +
+      "-" +
+      Date.now().toString(36).slice(-4);
+    const nextBtn: DockMenuButton = {
+      id,
+      label,
+      icon,
+      layout: {
+        mode: "stack",
+        enabled_blocks: ["usage", "tray"],
+        stack_order: ["usage", "tray"],
+        grid_left: ["usage"],
+        grid_right: ["tray"],
+        grid_third: [],
+      },
+    };
+    persist({ ...config, dock_menus: [...dockMenus, nextBtn] });
+    setSelectedMenuId(id);
+  };
+
+  const removeDockMenu = (id: string) => {
+    persist({ ...config, dock_menus: dockMenus.filter((m) => m.id !== id) });
+    if (selectedMenuId === id) setSelectedMenuId("start");
+  };
+
+  const updateDockMenu = (
+    id: string,
+    patch: Partial<Pick<DockMenuButton, "label" | "icon">>
+  ) => {
     persist({
       ...config,
-      control_center: {
-        ...config.control_center,
-        layout: {
-          mode,
-          enabled_blocks: nextEnabled,
-          stack_order: [...cleanLeft, ...cleanRight],
-          grid_left: cleanLeft,
-          grid_right: cleanRight,
-        },
+      dock_menus: dockMenus.map((m) => (m.id === id ? { ...m, ...patch } : m)),
+    });
+  };
+
+  const applyAppsHubPreset = (hideSeparateIcons: boolean) => {
+    persist({
+      ...config,
+      layout: hideSeparateIcons
+        ? {
+            ...config.layout,
+            show_start: true,
+            show_usage: false,
+            show_tray_button: false,
+          }
+        : config.layout,
+      start_menu: {
+        ...config.start_menu,
+        layout: APPS_HUB_LAYOUT,
       },
     });
   };
 
   const disableBlock = (block: PanelBlock) => {
-    const { left, right } = getVisualColumns();
+    const { left, right, third } = getVisualColumns();
     commitColumns(
       left.filter((b) => b !== block),
       right.filter((b) => b !== block),
+      third.filter((b) => b !== block),
       enabledBlocks.filter((b) => b !== block)
     );
   };
 
   const enableBlock = (block: PanelBlock) => {
     if (enabledBlocks.includes(block)) return;
-    const { left, right } = getVisualColumns();
+    const { left, right, third } = getVisualColumns();
     const nextEnabled = [...enabledBlocks, block];
-    if (right.length < 2) commitColumns(left, [...right, block], nextEnabled);
-    else commitColumns([...left, block], right, nextEnabled);
+    if (left.length === 0) {
+      commitColumns([block], right, third, nextEnabled);
+    } else if (right.length === 0 || right.length < 3) {
+      commitColumns(left, [...right, block], third, nextEnabled);
+    } else {
+      commitColumns(left, right, [...third, block], nextEnabled);
+    }
   };
 
   const dropBlockIntoColumn = (
     block: PanelBlock,
-    side: "left" | "right",
+    side: "left" | "right" | "third",
     beforeBlock?: PanelBlock
   ) => {
-    const { left, right } = getVisualColumns();
+    const { left, right, third } = getVisualColumns();
     const nextEnabled = enabledBlocks.includes(block)
       ? enabledBlocks
       : [...enabledBlocks, block];
-    let nextLeft = left.filter((b) => b !== block);
-    let nextRight = right.filter((b) => b !== block);
+    const nextLeft = left.filter((b) => b !== block);
+    const nextRight = right.filter((b) => b !== block);
+    const nextThird = third.filter((b) => b !== block);
 
     const insertInto = (arr: PanelBlock[]) => {
       if (beforeBlock && arr.includes(beforeBlock)) {
@@ -534,24 +661,11 @@ export default function App() {
       }
     };
 
-    if (side === "left") {
-      insertInto(nextLeft);
-      if (nextRight.length > 0 && nextLeft.length > 2) {
-        const overflow = nextLeft.pop();
-        if (overflow) nextRight.unshift(overflow);
-      }
-    } else {
-      insertInto(nextRight);
-      if (nextLeft.length > 0 && nextRight.length > 2) {
-        const overflow = nextRight.pop();
-        if (overflow) nextLeft.unshift(overflow);
-      }
-    }
-    if (nextLeft.length === 0 && nextRight.length > 0) {
-      nextLeft = nextRight;
-      nextRight = [];
-    }
-    commitColumns(nextLeft, nextRight, nextEnabled);
+    if (side === "left") insertInto(nextLeft);
+    else if (side === "right") insertInto(nextRight);
+    else insertInto(nextThird);
+
+    commitColumns(nextLeft, nextRight, nextThird, nextEnabled);
   };
 
   const toggleBuiltinTile = (id: string) => {
@@ -657,14 +771,28 @@ export default function App() {
   const onClickBarMod = (m: DockModule) => {
     if (suppressClickRef.current) return;
     setSelectedMod(m);
-    if (m === "clock") setActiveTab("control_center");
-    else if (m === "pinned_apps") setActiveTab("pinned");
-    else setActiveTab("style");
+    if (m === "start") {
+      setSelectedMenuId("start");
+      setActiveTab("control_center");
+    } else if (m === "clock") {
+      setSelectedMenuId("clock");
+      setActiveTab("control_center");
+    } else if (m === "pinned_apps") {
+      setActiveTab("pinned");
+    } else {
+      setActiveTab("style");
+    }
+  };
+
+  const onClickCustomMenu = (id: string) => {
+    if (suppressClickRef.current) return;
+    setSelectedMenuId(id);
+    setActiveTab("control_center");
   };
 
   const bgHex = toRgb6(config.appearance.background_color);
   const accentHex = toRgb6(config.appearance.accent_color);
-  const { left: leftCols, right: rightCols } = getVisualColumns();
+  const { left: leftCols, right: rightCols, third: thirdCols } = getVisualColumns();
 
   return (
     <div
@@ -749,6 +877,7 @@ export default function App() {
                   onPreviewVolume={triggerPreviewVolume}
                   selectedMod={selectedMod}
                   onClickBarMod={onClickBarMod}
+                  onClickCustomMenu={onClickCustomMenu}
                   activeDrag={activeDrag}
                   dragOverZone={dragOverZone}
                   startDrag={startDrag}
@@ -774,8 +903,15 @@ export default function App() {
             {activeTab === "control_center" && (
               <ControlCenterView
                 config={config}
+                selectedMenuId={selectedMenuId}
+                setSelectedMenuId={setSelectedMenuId}
+                onAddDockMenu={addDockMenu}
+                onRemoveDockMenu={removeDockMenu}
+                onUpdateDockMenu={updateDockMenu}
+                onApplyAppsHubPreset={applyAppsHubPreset}
                 leftCols={leftCols}
                 rightCols={rightCols}
+                thirdCols={thirdCols}
                 enabledBlocks={enabledBlocks}
                 activeDrag={activeDrag}
                 dragOverZone={dragOverZone}

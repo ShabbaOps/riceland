@@ -91,6 +91,8 @@ pub struct LayoutConfig {
     #[serde(default = "default_true")]
     pub show_open_apps: bool,
     #[serde(default = "default_true")]
+    pub show_pinned_divider: bool,
+    #[serde(default = "default_true")]
     pub show_visualizer: bool,
     #[serde(default = "default_true")]
     pub hide_dock_in_fullscreen: bool,
@@ -183,6 +185,7 @@ impl Default for LayoutConfig {
             show_media: true,
             show_pinned_apps: true,
             show_open_apps: true,
+            show_pinned_divider: true,
             show_visualizer: true,
             hide_dock_in_fullscreen: true,
             hide_visualizer_in_fullscreen: true,
@@ -337,9 +340,41 @@ impl Default for UsageBudgetsConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PanelBlock {
+    Apps,
     Controls,
     Notifications,
     Calendar,
+    Usage,
+    Tray,
+    Media,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MenuButtonIcon {
+    Grid,
+    Sparkles,
+    Sliders,
+    Activity,
+    Tray,
+    Bell,
+    Calendar,
+    Music,
+    Layers,
+}
+
+fn default_menu_icon() -> MenuButtonIcon {
+    MenuButtonIcon::Layers
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DockMenuButton {
+    pub id: String,
+    pub label: String,
+    #[serde(default = "default_menu_icon")]
+    pub icon: MenuButtonIcon,
+    #[serde(default)]
+    pub layout: ControlCenterLayoutConfig,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -361,6 +396,8 @@ pub struct ControlCenterLayoutConfig {
     pub grid_left: Vec<PanelBlock>,
     #[serde(default = "default_grid_right")]
     pub grid_right: Vec<PanelBlock>,
+    #[serde(default)]
+    pub grid_third: Vec<PanelBlock>,
 }
 
 fn default_panel_layout_mode() -> PanelLayoutMode {
@@ -399,6 +436,7 @@ impl Default for ControlCenterLayoutConfig {
             stack_order: default_stack_order(),
             grid_left: default_grid_left(),
             grid_right: default_grid_right(),
+            grid_third: Vec::new(),
         }
     }
 }
@@ -409,7 +447,7 @@ impl ControlCenterLayoutConfig {
     }
 
     pub fn normalized_stack(&self) -> Vec<PanelBlock> {
-        let mut out = Vec::with_capacity(3);
+        let mut out = Vec::with_capacity(self.enabled_blocks.len());
         for &b in &self.stack_order {
             if self.is_enabled(b) && !out.contains(&b) {
                 out.push(b);
@@ -423,39 +461,61 @@ impl ControlCenterLayoutConfig {
         out
     }
 
-    pub fn normalized_grid(&self) -> (Vec<PanelBlock>, Vec<PanelBlock>) {
-        let mut left = Vec::new();
-        let mut right = Vec::new();
-        for &b in &self.grid_left {
-            if self.is_enabled(b) && !left.contains(&b) && left.len() < 2 {
-                left.push(b);
-            }
-        }
-        for &b in &self.grid_right {
-            if self.is_enabled(b) && !left.contains(&b) && !right.contains(&b) && right.len() < 2 {
-                right.push(b);
-            }
-        }
-        for &b in &self.enabled_blocks {
-            if !left.contains(&b) && !right.contains(&b) {
-                if left.len() < 2 {
-                    left.push(b);
-                } else {
-                    right.push(b);
+    pub fn normalized_columns(&self) -> Vec<Vec<PanelBlock>> {
+        let mut cols: [Vec<PanelBlock>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        let mut seen: Vec<PanelBlock> = Vec::new();
+        for (ci, src) in [&self.grid_left, &self.grid_right, &self.grid_third]
+            .into_iter()
+            .enumerate()
+        {
+            for &b in src {
+                if self.is_enabled(b) && !seen.contains(&b) && cols[ci].len() < 5 {
+                    cols[ci].push(b);
+                    seen.push(b);
                 }
             }
         }
-        if left.is_empty() && right.len() >= 2 {
-            if let Some(moved) = right.pop() {
-                left.push(moved);
+        for &b in &self.enabled_blocks {
+            if !seen.contains(&b) {
+                let target = if cols[0].len() <= cols[1].len() { 0 } else { 1 };
+                cols[target].push(b);
+                seen.push(b);
             }
         }
-        if right.is_empty() && left.len() >= 2 {
-            if let Some(moved) = left.pop() {
-                right.push(moved);
+        let mut non_empty: Vec<Vec<PanelBlock>> =
+            cols.into_iter().filter(|c| !c.is_empty()).collect();
+        if non_empty.len() == 1 && non_empty[0].len() >= 2 && self.mode == PanelLayoutMode::Grid2x2
+        {
+            if let Some(moved) = non_empty[0].pop() {
+                non_empty.push(vec![moved]);
             }
         }
-        (left, right)
+        non_empty
+    }
+
+    pub fn apps_hub_default() -> Self {
+        Self {
+            mode: PanelLayoutMode::Grid2x2,
+            enabled_blocks: vec![
+                PanelBlock::Apps,
+                PanelBlock::Usage,
+                PanelBlock::Tray,
+                PanelBlock::Notifications,
+            ],
+            stack_order: vec![
+                PanelBlock::Apps,
+                PanelBlock::Usage,
+                PanelBlock::Tray,
+                PanelBlock::Notifications,
+            ],
+            grid_left: vec![PanelBlock::Apps],
+            grid_right: vec![
+                PanelBlock::Usage,
+                PanelBlock::Tray,
+                PanelBlock::Notifications,
+            ],
+            grid_third: Vec::new(),
+        }
     }
 }
 
@@ -499,12 +559,18 @@ impl Default for ControlCenterConfig {
     }
 }
 
+fn default_start_layout() -> ControlCenterLayoutConfig {
+    ControlCenterLayoutConfig::apps_hub_default()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StartMenuConfig {
     #[serde(default = "default_true")]
     pub replace_win_key: bool,
     #[serde(default)]
     pub pinned_apps: Vec<String>,
+    #[serde(default = "default_start_layout")]
+    pub layout: ControlCenterLayoutConfig,
 }
 
 impl Default for StartMenuConfig {
@@ -512,6 +578,7 @@ impl Default for StartMenuConfig {
         Self {
             replace_win_key: true,
             pinned_apps: Vec::new(),
+            layout: default_start_layout(),
         }
     }
 }
@@ -536,6 +603,8 @@ pub struct Config {
     pub control_center: ControlCenterConfig,
     #[serde(default)]
     pub start_menu: StartMenuConfig,
+    #[serde(default)]
+    pub dock_menus: Vec<DockMenuButton>,
     #[serde(default = "default_pinned_apps")]
     pub pinned_apps: Vec<PinnedApp>,
 }
@@ -552,6 +621,7 @@ impl Default for Config {
             usage_budgets: UsageBudgetsConfig::default(),
             control_center: ControlCenterConfig::default(),
             start_menu: StartMenuConfig::default(),
+            dock_menus: Vec::new(),
             pinned_apps: default_pinned_apps(),
         }
     }

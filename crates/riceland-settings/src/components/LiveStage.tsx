@@ -25,6 +25,8 @@ import {
   type StageMode,
 } from "../lib/studio";
 
+import { renderMenuButtonIcon } from "./ControlCenterView";
+
 export function LiveStage({
   config,
   barOrder,
@@ -37,6 +39,7 @@ export function LiveStage({
   onPreviewVolume,
   selectedMod,
   onClickBarMod,
+  onClickCustomMenu,
   activeDrag,
   dragOverZone,
   startDrag,
@@ -55,6 +58,7 @@ export function LiveStage({
   onPreviewVolume: (delta: number) => void;
   selectedMod: DockModule | null;
   onClickBarMod: (m: DockModule) => void;
+  onClickCustomMenu: (id: string) => void;
   activeDrag: ActiveDrag | null;
   dragOverZone: string | null;
   startDrag: (e: React.PointerEvent, payload: DragPayload) => void;
@@ -296,10 +300,24 @@ export function LiveStage({
                 color: textHex,
               }}
             >
+              {!visibleBarMods.includes("start") &&
+                (config.dock_menus ?? []).map((cm) => (
+                  <button
+                    key={cm.id}
+                    onClick={() => onClickCustomMenu(cm.id)}
+                    className="flex items-center rounded-md px-1.5 py-1 transition hover:bg-white/[0.08]"
+                    title={cm.label}
+                  >
+                    {renderMenuButtonIcon(cm.icon)}
+                  </button>
+                ))}
               {visibleBarMods.map((m, idx) => {
                 const prevMod = idx > 0 ? visibleBarMods[idx - 1] : null;
+                const showPinnedDiv = config.layout.show_pinned_divider ?? true;
                 const showDiv =
-                  prevMod !== null && moduleGroup(prevMod) !== moduleGroup(m);
+                  prevMod !== null &&
+                  moduleGroup(prevMod, showPinnedDiv) !==
+                    moduleGroup(m, showPinnedDiv);
                 const isHot = dragOverZone === `mod-${m}`;
                 const isDraggingSelf =
                   activeDrag?.moved &&
@@ -350,6 +368,17 @@ export function LiveStage({
                         <X className="h-2.5 w-2.5" />
                       </button>
                     </div>
+                    {m === "start" &&
+                      (config.dock_menus ?? []).map((cm) => (
+                        <button
+                          key={cm.id}
+                          onClick={() => onClickCustomMenu(cm.id)}
+                          className="flex items-center rounded-md px-1.5 py-1 transition hover:bg-white/[0.08]"
+                          title={cm.label}
+                        >
+                          {renderMenuButtonIcon(cm.icon)}
+                        </button>
+                      ))}
                   </div>
                 );
               })}
