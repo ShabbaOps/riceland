@@ -749,7 +749,7 @@ export default function App() {
             Riceland Studio
           </span>
           <span className="rounded bg-[#222229] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
-            v0.2.3
+            v0.2.4
           </span>
           {status && (
             <span className="text-xs text-emerald-400">· {status}</span>
@@ -1412,7 +1412,7 @@ export default function App() {
                     </Row>
                     <div className="flex items-center justify-between border-t border-[#23232c] pt-2.5">
                       <div className="text-xs text-zinc-400">
-                        {updateMsg ?? "Current version: v0.2.3"}
+                        {updateMsg ?? "Current version: v0.2.4"}
                       </div>
                       <div className="flex items-center gap-2">
                         {updateInfo?.update_available && (
