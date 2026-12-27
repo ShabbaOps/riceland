@@ -291,6 +291,14 @@ fn install_update(setup_name: String, setup_url: String, sums_url: String) -> Re
     Ok(())
 }
 
+#[tauri::command]
+fn reset_defaults() -> Result<Config, String> {
+    let cfg = Config::default();
+    cfg.save()?;
+    let _ = notify_running_dock();
+    Ok(cfg)
+}
+
 fn spawn_dock_exe(restarting: bool) {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -318,6 +326,7 @@ fn main() {
             get_snapshot,
             save_config,
             apply_preset,
+            reset_defaults,
             open_config_folder,
             restart_dock,
             check_for_updates,

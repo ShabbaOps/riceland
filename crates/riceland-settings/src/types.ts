@@ -7,6 +7,14 @@ export type Alignment = "center" | "left";
 export type BackdropStyle = "solid" | "acrylic" | "blur";
 export type PanelBlock = "controls" | "notifications" | "calendar";
 export type PanelLayoutMode = "stack" | "grid2x2";
+export type DockModule =
+  | "start"
+  | "media"
+  | "pinned_apps"
+  | "open_apps"
+  | "usage"
+  | "tray"
+  | "clock";
 
 export interface ControlCenterLayoutConfig {
   mode: PanelLayoutMode;
@@ -66,8 +74,11 @@ export interface RicelandConfig {
     icon_spacing: number;
     padding_x: number;
     corner_radius: number;
+    module_order: DockModule[];
     show_start: boolean;
     show_media: boolean;
+    show_pinned_apps: boolean;
+    show_open_apps: boolean;
     show_visualizer: boolean;
     hide_dock_in_fullscreen: boolean;
     hide_visualizer_in_fullscreen: boolean;
@@ -78,6 +89,7 @@ export interface RicelandConfig {
   appearance: {
     preset: string;
     backdrop: BackdropStyle;
+    bar_opacity: number;
     background_color: string;
     surface_color: string;
     border_color: string;

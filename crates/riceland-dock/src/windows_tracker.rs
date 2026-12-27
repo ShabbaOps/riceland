@@ -5,7 +5,9 @@ use std::path::Path;
 use riceland_core::{expand_env_vars, Config, PinnedApp, WindowFilterMode};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+};
 use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::Threading::{
     GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
@@ -15,8 +17,8 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowRect,
     GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, PostMessageW,
-    SetForegroundWindow, ShowWindow, GWL_EXSTYLE, GW_OWNER, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
-    WM_CLOSE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    SetForegroundWindow, ShowWindow, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, SW_MINIMIZE, SW_RESTORE,
+    SW_SHOWNORMAL, WM_CLOSE, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_THICKFRAME,
 };
 
 #[derive(Debug, Clone)]
@@ -29,6 +31,7 @@ pub struct TrackedWindow {
     pub is_foreground: bool,
     pub is_minimized: bool,
     pub is_maximized: bool,
+    pub is_borderless_fullscreen: bool,
     pub rect: RECT,
 }
 
@@ -162,8 +165,22 @@ unsafe extern "system" fn enum_win_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let hmonitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST).0 as isize;
     let is_minimized = IsIconic(hwnd).as_bool();
     let is_maximized = IsZoomed(hwnd).as_bool();
+    let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+    let has_caption = (style & WS_CAPTION.0) == WS_CAPTION.0;
+    let has_thick = (style & WS_THICKFRAME.0) != 0;
+    let is_borderless_fullscreen = !has_caption || !has_thick;
+
     let mut rect = RECT::default();
-    let _ = GetWindowRect(hwnd, &mut rect);
+    let got_ext = DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_EXTENDED_FRAME_BOUNDS,
+        &mut rect as *mut RECT as *mut core::ffi::c_void,
+        std::mem::size_of::<RECT>() as u32,
+    )
+    .is_ok();
+    if !got_ext {
+        let _ = GetWindowRect(hwnd, &mut rect);
+    }
 
     ctx.out.push(TrackedWindow {
         hwnd: hwnd.0 as isize,
@@ -174,6 +191,7 @@ unsafe extern "system" fn enum_win_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         is_foreground: hwnd.0 as isize == ctx.fg_hwnd,
         is_minimized,
         is_maximized,
+        is_borderless_fullscreen,
         rect,
     });
 
@@ -219,16 +237,26 @@ pub fn has_fullscreen_window_on_monitor(
     monitor_hmonitor: isize,
     monitor_rect: RECT,
 ) -> bool {
-    all_windows.iter().any(|w| {
-        w.is_foreground
-            && !w.is_minimized
-            && !w.is_maximized
+    let mon_w = (monitor_rect.right - monitor_rect.left).max(1);
+    let mon_h = (monitor_rect.bottom - monitor_rect.top).max(1);
+    let topmost = all_windows.iter().find(|w| {
+        !w.is_minimized
             && w.hmonitor == monitor_hmonitor
-            && w.rect.left <= monitor_rect.left
-            && w.rect.top <= monitor_rect.top
-            && w.rect.right >= monitor_rect.right
-            && w.rect.bottom >= monitor_rect.bottom
-    })
+            && (w.rect.right - w.rect.left) * 2 >= mon_w
+            && (w.rect.bottom - w.rect.top) * 2 >= mon_h
+            && !matches!(
+                w.exe_name.as_str(),
+                "wallpaper64.exe" | "wallpaper32.exe" | "explorer.exe"
+            )
+    });
+    let Some(w) = topmost else {
+        return false;
+    };
+    let covers_screen = w.rect.left <= monitor_rect.left + 2
+        && w.rect.top <= monitor_rect.top + 2
+        && w.rect.right >= monitor_rect.right - 2
+        && w.rect.bottom >= monitor_rect.bottom - 2;
+    covers_screen && w.is_borderless_fullscreen
 }
 
 pub fn build_dock_items_for_monitor(
@@ -257,61 +285,65 @@ pub fn build_dock_items_for_monitor(
     let mut pinned_items: Vec<DockItem> = Vec::new();
     let mut matched_hwnds: Vec<isize> = Vec::new();
 
-    for pin in &config.pinned_apps {
-        let expanded = expand_env_vars(&pin.path);
-        let pin_key = normalized_exe_key(&expanded);
-        let mut group_wins = Vec::new();
-        for w in &visible_windows {
-            if !pin_key.is_empty() && w.exe_name == pin_key {
-                group_wins.push((*w).clone());
-                matched_hwnds.push(w.hwnd);
+    if config.layout.show_pinned_apps {
+        for pin in &config.pinned_apps {
+            let expanded = expand_env_vars(&pin.path);
+            let pin_key = normalized_exe_key(&expanded);
+            let mut group_wins = Vec::new();
+            for w in &visible_windows {
+                if !pin_key.is_empty() && w.exe_name == pin_key {
+                    group_wins.push((*w).clone());
+                    matched_hwnds.push(w.hwnd);
+                }
             }
+            let is_focused = group_wins.iter().any(|w| w.is_foreground);
+            pinned_items.push(DockItem {
+                key: format!("pin:{}", pin.id),
+                name: pin.name.clone(),
+                exe_path: expanded,
+                args: pin.args.clone(),
+                is_pinned: true,
+                pinned_id: Some(pin.id.clone()),
+                windows: group_wins,
+                is_focused,
+            });
         }
-        let is_focused = group_wins.iter().any(|w| w.is_foreground);
-        pinned_items.push(DockItem {
-            key: format!("pin:{}", pin.id),
-            name: pin.name.clone(),
-            exe_path: expanded,
-            args: pin.args.clone(),
-            is_pinned: true,
-            pinned_id: Some(pin.id.clone()),
-            windows: group_wins,
-            is_focused,
-        });
     }
 
     let mut unpinned_items: Vec<DockItem> = Vec::new();
-    for w in &visible_windows {
-        if matched_hwnds.contains(&w.hwnd) {
-            continue;
-        }
-        let group_key = if !w.exe_name.is_empty() {
-            format!("run:{}", w.exe_name)
-        } else {
-            format!("run:hwnd:{}", w.hwnd)
-        };
-        if let Some(existing) = unpinned_items.iter_mut().find(|it| it.key == group_key) {
-            if w.is_foreground {
-                existing.is_focused = true;
+    if config.layout.show_open_apps {
+        for w in &visible_windows {
+            if matched_hwnds.contains(&w.hwnd) {
+                continue;
             }
-            existing.windows.push((*w).clone());
-        } else {
-            let friendly_name = Path::new(&w.exe_path)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .map(title_case_stem)
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| w.title.clone());
-            unpinned_items.push(DockItem {
-                key: group_key,
-                name: friendly_name,
-                exe_path: w.exe_path.clone(),
-                args: String::new(),
-                is_pinned: false,
-                pinned_id: None,
-                windows: vec![(*w).clone()],
-                is_focused: w.is_foreground,
-            });
+            let group_key = if !w.exe_name.is_empty() {
+                format!("run:{}", w.exe_name)
+            } else {
+                format!("run:hwnd:{}", w.hwnd)
+            };
+            if let Some(existing) = unpinned_items.iter_mut().find(|it| it.key == group_key) {
+                if w.is_foreground {
+                    existing.is_focused = true;
+                }
+                existing.windows.push((*w).clone());
+            } else {
+                let friendly_name = Path::new(&w.exe_path)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(title_case_stem)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| w.title.clone());
+                unpinned_items.push(DockItem {
+                    key: group_key,
+                    name: friendly_name,
+                    exe_path: w.exe_path.clone(),
+                    args: String::new(),
+                    is_pinned: false,
+                    pinned_id: None,
+                    windows: vec![(*w).clone()],
+                    is_focused: w.is_foreground,
+                });
+            }
         }
     }
 

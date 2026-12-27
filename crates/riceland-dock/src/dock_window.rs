@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use riceland_core::{
-    Alignment, Config, EffectiveSettings, PinnedApp, UsageBudgetsConfig, WindowsTaskbarSettings,
+    Config, EffectiveSettings, PinnedApp, UsageBudgetsConfig, WindowsTaskbarSettings,
 };
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -2494,6 +2494,11 @@ impl AppState {
                 }
 
                 dock.has_fullscreen_app = has_fs;
+                if next_fs_hidden && !dock.is_fullscreen_hidden {
+                    dock.is_expanded = false;
+                    dock.expand_progress = 0.0;
+                    dock.collapse_deadline = None;
+                }
                 dock.is_fullscreen_hidden = next_fs_hidden;
 
                 if dock.hover_amounts.len() != items.len() {
@@ -2528,7 +2533,6 @@ impl AppState {
 
     fn position_and_render_dock(&mut self, key: isize, force_show: bool, media: &MediaState) {
         let active_panel = self.active_panel_for(key);
-        let unread_notifs = self.current_notifs().items.len();
         let Some(dock) = self.docks.get_mut(&key) else {
             return;
         };
@@ -2563,16 +2567,7 @@ impl AppState {
         let canvas_h_dip = fh + f_margin + 4.0;
         let canvas_w_px = (canvas_w_dip * scale).ceil() as i32;
         let canvas_h_px = (canvas_h_dip * scale).ceil() as i32;
-        let canvas_x_px = if self.effective.alignment == Alignment::Center {
-            dock.monitor.rect.left + (dock.monitor.width() - canvas_w_px) / 2
-        } else {
-            let left_margin = if self.config.layout.floating {
-                (10.0 * scale).round() as i32
-            } else {
-                0
-            };
-            dock.monitor.rect.left + left_margin
-        };
+        let canvas_x_px = dock.monitor.rect.left + (dock.monitor.width() - canvas_w_px) / 2;
         let canvas_y_px = dock.monitor.rect.bottom - canvas_h_px;
 
         let cur_w_dip = cw + (fw - cw) * t;
@@ -2653,7 +2648,6 @@ impl AppState {
                 &dock.hover_amounts,
                 dock.hover_widget,
                 active_panel,
-                unread_notifs,
                 &mut self.icon_cache,
             );
             if !ok {
@@ -2817,6 +2811,12 @@ impl AppState {
 
         for key in keys {
             if let Some(dock) = self.docks.get_mut(&key) {
+                if dock.is_fullscreen_hidden && !start_open {
+                    dock.is_expanded = false;
+                    dock.collapse_deadline = None;
+                    Self::set_dock_click_through(dock, true);
+                    continue;
+                }
                 let scale = dock.monitor.scale;
                 let on_monitor = cursor.x >= dock.monitor.rect.left
                     && cursor.x <= dock.monitor.rect.right
@@ -3501,7 +3501,20 @@ unsafe fn execute_context_menu_command(cmd: u32, target: ContextMenuTarget) {
                 APP_STATE.with(|s| {
                     if let Ok(mut b) = s.try_borrow_mut() {
                         if let Some(st) = b.as_mut() {
-                            st.hide_tray_popover();
+                            let mut should_hide = false;
+                            if let Some(pop) = st.tray_popover.as_mut() {
+                                pop.items
+                                    .retain(|it| !it.exe_path.eq_ignore_ascii_case(&item.exe_path));
+                                pop.hover_index = None;
+                                if pop.items.is_empty() {
+                                    should_hide = true;
+                                }
+                            }
+                            if should_hide {
+                                st.hide_tray_popover();
+                            } else {
+                                st.redraw_tray_popover();
+                            }
                         }
                     }
                 });
@@ -5041,9 +5054,15 @@ unsafe extern "system" fn controller_wndproc(
                 }
                 TIMER_TASKBAR_GUARD => {
                     APP_STATE.with(|s| {
-                        if let Ok(b) = s.try_borrow() {
-                            if let Some(st) = b.as_ref() {
+                        if let Ok(mut b) = s.try_borrow_mut() {
+                            if let Some(st) = b.as_mut() {
                                 st.guard_hidden_taskbars();
+                                if st.config.enabled
+                                    && (st.config.layout.hide_dock_in_fullscreen
+                                        || st.config.layout.hide_visualizer_in_fullscreen)
+                                {
+                                    st.refresh_windows_and_redraw(false);
+                                }
                             }
                         }
                     });

@@ -48,6 +48,18 @@ pub struct MultiMonitorConfig {
     pub disabled_monitors: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockModule {
+    Start,
+    Media,
+    PinnedApps,
+    OpenApps,
+    Usage,
+    Tray,
+    Clock,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LayoutConfig {
     #[serde(default)]
@@ -76,10 +88,16 @@ pub struct LayoutConfig {
     pub padding_x: f32,
     #[serde(default = "default_corner_radius")]
     pub corner_radius: f32,
+    #[serde(default = "default_module_order")]
+    pub module_order: Vec<DockModule>,
     #[serde(default = "default_true")]
     pub show_start: bool,
     #[serde(default = "default_true")]
     pub show_media: bool,
+    #[serde(default = "default_true")]
+    pub show_pinned_apps: bool,
+    #[serde(default = "default_true")]
+    pub show_open_apps: bool,
     #[serde(default = "default_true")]
     pub show_visualizer: bool,
     #[serde(default = "default_true")]
@@ -92,6 +110,35 @@ pub struct LayoutConfig {
     pub show_tray_button: bool,
     #[serde(default = "default_true")]
     pub show_clock: bool,
+}
+
+fn default_module_order() -> Vec<DockModule> {
+    vec![
+        DockModule::Start,
+        DockModule::Media,
+        DockModule::PinnedApps,
+        DockModule::OpenApps,
+        DockModule::Usage,
+        DockModule::Tray,
+        DockModule::Clock,
+    ]
+}
+
+impl LayoutConfig {
+    pub fn normalized_module_order(&self) -> Vec<DockModule> {
+        let mut out = Vec::with_capacity(7);
+        for &m in &self.module_order {
+            if !out.contains(&m) {
+                out.push(m);
+            }
+        }
+        for m in default_module_order() {
+            if !out.contains(&m) {
+                out.push(m);
+            }
+        }
+        out
+    }
 }
 
 fn default_true() -> bool {
@@ -128,7 +175,7 @@ fn default_corner_radius() -> f32 {
 impl Default for LayoutConfig {
     fn default() -> Self {
         Self {
-            alignment: None,
+            alignment: Some(Alignment::Center),
             floating: true,
             fullscreen_work_area: true,
             hover_expand: true,
@@ -141,8 +188,11 @@ impl Default for LayoutConfig {
             icon_spacing: default_icon_spacing(),
             padding_x: default_padding_x(),
             corner_radius: default_corner_radius(),
+            module_order: default_module_order(),
             show_start: true,
             show_media: true,
+            show_pinned_apps: true,
+            show_open_apps: true,
             show_visualizer: true,
             hide_dock_in_fullscreen: true,
             hide_visualizer_in_fullscreen: true,
@@ -159,6 +209,8 @@ pub struct AppearanceConfig {
     pub preset: String,
     #[serde(default = "default_backdrop")]
     pub backdrop: BackdropStyle,
+    #[serde(default = "default_bar_opacity")]
+    pub bar_opacity: f32,
     #[serde(default = "default_bg_color")]
     pub background_color: String,
     #[serde(default = "default_surface_color")]
@@ -180,34 +232,37 @@ pub struct AppearanceConfig {
 }
 
 fn default_preset() -> String {
-    "catppuccin-mocha".to_string()
+    "obsidian".to_string()
 }
 fn default_backdrop() -> BackdropStyle {
     BackdropStyle::Solid
 }
+fn default_bar_opacity() -> f32 {
+    0.94
+}
 fn default_bg_color() -> String {
-    "#1E1E2EFF".to_string()
+    "#141519FF".to_string()
 }
 fn default_surface_color() -> String {
-    "#313244FF".to_string()
+    "#202229FF".to_string()
 }
 fn default_border_color() -> String {
-    "#45475AFF".to_string()
+    "#30333EFF".to_string()
 }
 fn default_border_width() -> f32 {
     1.0
 }
 fn default_accent_color() -> String {
-    "#B4BEFEFF".to_string()
+    "#E2E8F0FF".to_string()
 }
 fn default_hover_pill_color() -> String {
-    "#313244FF".to_string()
+    "#272A34FF".to_string()
 }
 fn default_text_color() -> String {
-    "#CDD6F4FF".to_string()
+    "#F1F5F9FF".to_string()
 }
 fn default_muted_text_color() -> String {
-    "#A6ADC8FF".to_string()
+    "#94A3B8FF".to_string()
 }
 fn default_hover_scale() -> f32 {
     1.08
@@ -218,6 +273,7 @@ impl Default for AppearanceConfig {
         Self {
             preset: default_preset(),
             backdrop: default_backdrop(),
+            bar_opacity: default_bar_opacity(),
             background_color: default_bg_color(),
             surface_color: default_surface_color(),
             border_color: default_border_color(),
@@ -579,7 +635,7 @@ impl EffectiveSettings {
                     .multi_monitor
                     .window_filter_mode
                     .unwrap_or(win.mm_taskbar_mode),
-                alignment: config.layout.alignment.unwrap_or(win.alignment),
+                alignment: Alignment::Center,
             }
         } else {
             Self {
@@ -588,7 +644,7 @@ impl EffectiveSettings {
                     .multi_monitor
                     .window_filter_mode
                     .unwrap_or(WindowFilterMode::PerDisplay),
-                alignment: config.layout.alignment.unwrap_or(Alignment::Center),
+                alignment: Alignment::Center,
             }
         }
     }
@@ -633,6 +689,15 @@ impl Config {
     pub fn presets() -> Vec<PresetInfo> {
         vec![
             PresetInfo {
+                id: "obsidian".into(),
+                name: "Obsidian".into(),
+                background: "#141519FF".into(),
+                surface: "#202229FF".into(),
+                border: "#30333EFF".into(),
+                accent: "#E2E8F0FF".into(),
+                text: "#F1F5F9FF".into(),
+            },
+            PresetInfo {
                 id: "catppuccin-mocha".into(),
                 name: "Catppuccin Mocha".into(),
                 background: "#1E1E2EFF".into(),
@@ -656,7 +721,16 @@ impl Config {
                 background: "#161618FF".into(),
                 surface: "#222226FF".into(),
                 border: "#323238FF".into(),
-                accent: "#E4E4E7FF".into(),
+                accent: "#818CF8FF".into(),
+                text: "#F4F4F5FF".into(),
+            },
+            PresetInfo {
+                id: "vesper".into(),
+                name: "Vesper OLED".into(),
+                background: "#0B0B0CFF".into(),
+                surface: "#18181BFF".into(),
+                border: "#29292EFF".into(),
+                accent: "#FFC799FF".into(),
                 text: "#F4F4F5FF".into(),
             },
             PresetInfo {
@@ -665,17 +739,35 @@ impl Config {
                 background: "#191724FF".into(),
                 surface: "#26233AFF".into(),
                 border: "#403D52FF".into(),
-                accent: "#C4A7E7FF".into(),
+                accent: "#EBBCBAFF".into(),
                 text: "#E0DEF4FF".into(),
             },
             PresetInfo {
                 id: "nord".into(),
-                name: "Nord".into(),
+                name: "Nord Frost".into(),
                 background: "#2E3440FF".into(),
                 surface: "#3B4252FF".into(),
                 border: "#4C566AFF".into(),
                 accent: "#88C0D0FF".into(),
                 text: "#ECEFF4FF".into(),
+            },
+            PresetInfo {
+                id: "kanagawa".into(),
+                name: "Kanagawa Wave".into(),
+                background: "#1F1F28FF".into(),
+                surface: "#2A2A37FF".into(),
+                border: "#54546DFF".into(),
+                accent: "#7E9CD8FF".into(),
+                text: "#DCD7BAFF".into(),
+            },
+            PresetInfo {
+                id: "everforest".into(),
+                name: "Everforest".into(),
+                background: "#232A2EFF".into(),
+                surface: "#2D353BFF".into(),
+                border: "#475258FF".into(),
+                accent: "#A7C080FF".into(),
+                text: "#D3C6AAFF".into(),
             },
             PresetInfo {
                 id: "gruvbox-dark".into(),
@@ -686,13 +778,39 @@ impl Config {
                 accent: "#FABD2FFF".into(),
                 text: "#EBDBB2FF".into(),
             },
+            PresetInfo {
+                id: "dracula".into(),
+                name: "Dracula".into(),
+                background: "#21222CFF".into(),
+                surface: "#2E303EFF".into(),
+                border: "#44475AFF".into(),
+                accent: "#BD93F9FF".into(),
+                text: "#F8F8F2FF".into(),
+            },
+            PresetInfo {
+                id: "monokai-pro".into(),
+                name: "Monokai Pro".into(),
+                background: "#221F22FF".into(),
+                surface: "#2D2A2EFF".into(),
+                border: "#49464AFF".into(),
+                accent: "#FF6188FF".into(),
+                text: "#FCFCFAFF".into(),
+            },
         ]
     }
 
     pub fn apply_preset(&mut self, preset_id: &str) {
         self.appearance.preset = preset_id.to_string();
-        self.appearance.backdrop = BackdropStyle::Solid;
         match preset_id {
+            "obsidian" => {
+                self.appearance.background_color = "#141519FF".into();
+                self.appearance.surface_color = "#202229FF".into();
+                self.appearance.border_color = "#30333EFF".into();
+                self.appearance.accent_color = "#E2E8F0FF".into();
+                self.appearance.hover_pill_color = "#272A34FF".into();
+                self.appearance.text_color = "#F1F5F9FF".into();
+                self.appearance.muted_text_color = "#94A3B8FF".into();
+            }
             "catppuccin-mocha" => {
                 self.appearance.background_color = "#1E1E2EFF".into();
                 self.appearance.surface_color = "#313244FF".into();
@@ -715,16 +833,25 @@ impl Config {
                 self.appearance.background_color = "#161618FF".into();
                 self.appearance.surface_color = "#222226FF".into();
                 self.appearance.border_color = "#323238FF".into();
-                self.appearance.accent_color = "#E4E4E7FF".into();
+                self.appearance.accent_color = "#818CF8FF".into();
                 self.appearance.hover_pill_color = "#27272BFF".into();
                 self.appearance.text_color = "#F4F4F5FF".into();
                 self.appearance.muted_text_color = "#A1A1AAFF".into();
+            }
+            "vesper" => {
+                self.appearance.background_color = "#0B0B0CFF".into();
+                self.appearance.surface_color = "#18181BFF".into();
+                self.appearance.border_color = "#29292EFF".into();
+                self.appearance.accent_color = "#FFC799FF".into();
+                self.appearance.hover_pill_color = "#222226FF".into();
+                self.appearance.text_color = "#F4F4F5FF".into();
+                self.appearance.muted_text_color = "#A0A0A0FF".into();
             }
             "rose-pine" => {
                 self.appearance.background_color = "#191724FF".into();
                 self.appearance.surface_color = "#26233AFF".into();
                 self.appearance.border_color = "#403D52FF".into();
-                self.appearance.accent_color = "#C4A7E7FF".into();
+                self.appearance.accent_color = "#EBBCBAFF".into();
                 self.appearance.hover_pill_color = "#26233AFF".into();
                 self.appearance.text_color = "#E0DEF4FF".into();
                 self.appearance.muted_text_color = "#908CAAFF".into();
@@ -738,6 +865,24 @@ impl Config {
                 self.appearance.text_color = "#ECEFF4FF".into();
                 self.appearance.muted_text_color = "#D8DEE9FF".into();
             }
+            "kanagawa" => {
+                self.appearance.background_color = "#1F1F28FF".into();
+                self.appearance.surface_color = "#2A2A37FF".into();
+                self.appearance.border_color = "#54546DFF".into();
+                self.appearance.accent_color = "#7E9CD8FF".into();
+                self.appearance.hover_pill_color = "#363646FF".into();
+                self.appearance.text_color = "#DCD7BAFF".into();
+                self.appearance.muted_text_color = "#727169FF".into();
+            }
+            "everforest" => {
+                self.appearance.background_color = "#232A2EFF".into();
+                self.appearance.surface_color = "#2D353BFF".into();
+                self.appearance.border_color = "#475258FF".into();
+                self.appearance.accent_color = "#A7C080FF".into();
+                self.appearance.hover_pill_color = "#343F44FF".into();
+                self.appearance.text_color = "#D3C6AAFF".into();
+                self.appearance.muted_text_color = "#859289FF".into();
+            }
             "gruvbox-dark" => {
                 self.appearance.background_color = "#282828FF".into();
                 self.appearance.surface_color = "#3C3836FF".into();
@@ -746,6 +891,24 @@ impl Config {
                 self.appearance.hover_pill_color = "#3C3836FF".into();
                 self.appearance.text_color = "#EBDBB2FF".into();
                 self.appearance.muted_text_color = "#BDAE93FF".into();
+            }
+            "dracula" => {
+                self.appearance.background_color = "#21222CFF".into();
+                self.appearance.surface_color = "#2E303EFF".into();
+                self.appearance.border_color = "#44475AFF".into();
+                self.appearance.accent_color = "#BD93F9FF".into();
+                self.appearance.hover_pill_color = "#383A4CFF".into();
+                self.appearance.text_color = "#F8F8F2FF".into();
+                self.appearance.muted_text_color = "#6272A4FF".into();
+            }
+            "monokai-pro" => {
+                self.appearance.background_color = "#221F22FF".into();
+                self.appearance.surface_color = "#2D2A2EFF".into();
+                self.appearance.border_color = "#49464AFF".into();
+                self.appearance.accent_color = "#FF6188FF".into();
+                self.appearance.hover_pill_color = "#3B373CFF".into();
+                self.appearance.text_color = "#FCFCFAFF".into();
+                self.appearance.muted_text_color = "#939293FF".into();
             }
             _ => {}
         }

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 
 use chrono::Local;
-use riceland_core::{AppearanceConfig, BackdropStyle, ColorRgba, Config};
+use riceland_core::{AppearanceConfig, BackdropStyle, ColorRgba, Config, DockModule};
 use windows::core::{w, Interface, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HWND, RECT};
@@ -380,10 +380,8 @@ pub struct DockLayoutMetrics {
     pub height_dip: f32,
     pub start_rect: Option<D2D_RECT_F>,
     pub media: Option<InlineMediaRects>,
-    pub left_divider_x: Option<f32>,
+    pub dividers_x: Vec<f32>,
     pub slots: Vec<ItemSlot>,
-    pub pinned_divider_x: Option<f32>,
-    pub right_divider_x: Option<f32>,
     pub usage_rect: Option<D2D_RECT_F>,
     pub tray_rect: Option<D2D_RECT_F>,
     pub clock_rect: Option<D2D_RECT_F>,
@@ -405,258 +403,230 @@ pub fn compute_dock_layout(
     let spacing = (config.layout.icon_spacing * 0.65 * scale_ratio).clamp(2.0, 8.0);
     let pad_x = (config.layout.padding_x.max(8.0) - 2.0).max(8.0);
 
-    let show_start_now = config.layout.show_start;
-    let start_w = if show_start_now {
-        (26.0 * scale_ratio).clamp(22.0, 32.0)
-    } else {
-        0.0
-    };
-    let show_media_now = config.layout.show_media && media.active && max_width_dip >= 380.0;
+    let start_w = (26.0 * scale_ratio).clamp(22.0, 32.0);
     let media_btn_w = (24.0 * scale_ratio).clamp(20.0, 28.0);
-    let media_w = if show_media_now {
-        media_btn_w * 3.0 + 12.0
-    } else {
-        0.0
-    };
-    let media_gap = if show_media_now && show_start_now {
-        4.0
-    } else {
-        0.0
-    };
-    let left_div_gap = if show_start_now || show_media_now {
-        (9.0 * scale_ratio).clamp(7.0, 12.0)
-    } else {
-        0.0
-    };
+    let media_w = media_btn_w * 3.0 + 12.0;
+    let usage_w = (25.0 * scale_ratio).clamp(22.0, 30.0);
+    let tray_w = (24.0 * scale_ratio).clamp(20.0, 28.0);
+    let clock_w = 60.0f32;
+    let div_gap = (9.0 * scale_ratio).clamp(7.0, 12.0);
+    let tight_gap = 4.0f32;
 
-    let has_pinned = items.iter().any(|it| it.is_pinned);
-    let has_unpinned = items.iter().any(|it| !it.is_pinned);
-    let pinned_div_gap = if has_pinned && has_unpinned {
-        (icon_sz * 0.38).clamp(7.0, 12.0)
-    } else {
-        0.0
-    };
+    let pinned_indices: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, it)| it.is_pinned.then_some(i))
+        .collect();
+    let open_indices: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, it)| (!it.is_pinned).then_some(i))
+        .collect();
 
-    let show_usage_icon = config.layout.show_usage && !usage.is_empty();
-    let usage_w = if show_usage_icon {
-        (25.0 * scale_ratio).clamp(22.0, 30.0)
-    } else {
-        0.0
-    };
-    let tray_w = if config.layout.show_tray_button {
-        (24.0 * scale_ratio).clamp(20.0, 28.0)
-    } else {
-        0.0
-    };
-    let clock_w = if config.layout.show_clock { 60.0 } else { 0.0 };
-
-    let mut right_w = 0.0f32;
-    if usage_w > 0.0 {
-        right_w += usage_w;
-    }
-    if tray_w > 0.0 {
-        if right_w > 0.0 {
-            right_w += 2.0;
+    let order = config.layout.normalized_module_order();
+    let mut active_modules: Vec<DockModule> = Vec::with_capacity(order.len());
+    for m in order {
+        let visible = match m {
+            DockModule::Start => config.layout.show_start,
+            DockModule::Media => config.layout.show_media && media.active && max_width_dip >= 380.0,
+            DockModule::PinnedApps => config.layout.show_pinned_apps && !pinned_indices.is_empty(),
+            DockModule::OpenApps => config.layout.show_open_apps && !open_indices.is_empty(),
+            DockModule::Usage => config.layout.show_usage && !usage.is_empty(),
+            DockModule::Tray => config.layout.show_tray_button,
+            DockModule::Clock => config.layout.show_clock,
+        };
+        if visible {
+            active_modules.push(m);
         }
-        right_w += tray_w;
     }
-    if clock_w > 0.0 {
-        if right_w > 0.0 {
-            right_w += 3.0;
+
+    let needs_divider = |a: DockModule, b: DockModule| -> bool {
+        let grp = |m: DockModule| -> u8 {
+            match m {
+                DockModule::Start | DockModule::Media => 0,
+                DockModule::PinnedApps => 1,
+                DockModule::OpenApps => 2,
+                DockModule::Usage | DockModule::Tray | DockModule::Clock => 3,
+            }
+        };
+        grp(a) != grp(b)
+    };
+
+    let mut fixed_w = pad_x * 2.0;
+    let mut natural_apps_w = 0.0f32;
+    for (pos, &m) in active_modules.iter().enumerate() {
+        if pos > 0 {
+            fixed_w += if needs_divider(active_modules[pos - 1], m) {
+                div_gap
+            } else {
+                tight_gap
+            };
         }
-        right_w += clock_w;
+        match m {
+            DockModule::Start => fixed_w += start_w,
+            DockModule::Media => fixed_w += media_w,
+            DockModule::Usage => fixed_w += usage_w,
+            DockModule::Tray => fixed_w += tray_w,
+            DockModule::Clock => fixed_w += clock_w,
+            DockModule::PinnedApps => {
+                let c = pinned_indices.len();
+                natural_apps_w += c as f32 * slot_w + c.saturating_sub(1) as f32 * spacing;
+            }
+            DockModule::OpenApps => {
+                let c = open_indices.len();
+                natural_apps_w += c as f32 * slot_w + c.saturating_sub(1) as f32 * spacing;
+            }
+        }
     }
-    let right_div_gap = if right_w > 0.0 {
-        (9.0 * scale_ratio).clamp(7.0, 12.0)
-    } else {
-        0.0
-    };
 
-    let n = items.len();
-    let normal_gaps = if has_pinned && has_unpinned {
-        n.saturating_sub(2)
-    } else {
-        n.saturating_sub(1)
-    };
-    let natural_items_w = if n == 0 {
-        0.0
-    } else {
-        n as f32 * slot_w + (normal_gaps as f32) * spacing + pinned_div_gap
-    };
-
-    let available_for_items = (max_width_dip
-        - pad_x * 2.0
-        - start_w
-        - media_gap
-        - media_w
-        - left_div_gap
-        - right_w
-        - right_div_gap)
-        .max(80.0);
-    let shrink = if natural_items_w > available_for_items && natural_items_w > 0.0 {
-        (available_for_items / natural_items_w).clamp(0.58, 1.0)
+    let available_for_apps = (max_width_dip - fixed_w).max(80.0);
+    let shrink = if natural_apps_w > available_for_apps && natural_apps_w > 0.0 {
+        (available_for_apps / natural_apps_w).clamp(0.58, 1.0)
     } else {
         1.0
     };
-
     let eff_slot_w = slot_w * shrink;
     let eff_spacing = spacing * shrink;
-    let eff_pinned_gap = pinned_div_gap * shrink;
 
     let mut x = pad_x;
+    let mut start_rect = None;
+    let mut media_rects = None;
+    let mut usage_rect = None;
+    let mut tray_rect = None;
+    let mut clock_rect = None;
+    let mut dividers_x: Vec<f32> = Vec::new();
+    let mut slots: Vec<ItemSlot> = Vec::with_capacity(items.len());
 
-    let start_rect = if show_start_now {
-        let r = D2D_RECT_F {
-            left: x,
-            top: 7.0,
-            right: x + start_w,
-            bottom: h - 7.0,
-        };
-        x += start_w;
-        Some(r)
-    } else {
-        None
-    };
-
-    let media_rects = if show_media_now {
-        x += media_gap;
-        let top = 7.0;
-        let bottom = h - 7.0;
-        let container = D2D_RECT_F {
-            left: x,
-            top,
-            right: x + media_w,
-            bottom,
-        };
-        let bx = x + 6.0;
-        let prev = D2D_RECT_F {
-            left: bx,
-            top,
-            right: bx + media_btn_w,
-            bottom,
-        };
-        let play_pause = D2D_RECT_F {
-            left: prev.right,
-            top,
-            right: prev.right + media_btn_w,
-            bottom,
-        };
-        let next = D2D_RECT_F {
-            left: play_pause.right,
-            top,
-            right: play_pause.right + media_btn_w,
-            bottom,
-        };
-        x = container.right;
-        Some(InlineMediaRects {
-            container,
-            prev,
-            play_pause,
-            next,
-        })
-    } else {
-        None
-    };
-
-    let left_divider_x = if left_div_gap > 0.0 && n > 0 {
-        let d = x + left_div_gap * 0.5;
-        x += left_div_gap;
-        Some(d)
-    } else {
-        None
-    };
-
-    let mut slots = Vec::with_capacity(n);
-    let mut pinned_divider_x = None;
-    let mut saw_unpinned = false;
-
-    for (idx, item) in items.iter().enumerate() {
-        if !item.is_pinned && has_pinned && !saw_unpinned {
-            saw_unpinned = true;
-            x -= eff_spacing;
-            pinned_divider_x = Some(x + eff_pinned_gap * 0.5);
-            x += eff_pinned_gap;
+    for (pos, &m) in active_modules.iter().enumerate() {
+        if pos > 0 {
+            if needs_divider(active_modules[pos - 1], m) {
+                dividers_x.push(x + div_gap * 0.5);
+                x += div_gap;
+            } else {
+                x += tight_gap;
+            }
         }
-        let rect = D2D_RECT_F {
-            left: x,
-            top: 4.0,
-            right: x + eff_slot_w,
-            bottom: h - 4.0,
-        };
-        slots.push(ItemSlot { index: idx, rect });
-        x += eff_slot_w + eff_spacing;
+        match m {
+            DockModule::Start => {
+                start_rect = Some(D2D_RECT_F {
+                    left: x,
+                    top: 7.0,
+                    right: x + start_w,
+                    bottom: h - 7.0,
+                });
+                x += start_w;
+            }
+            DockModule::Media => {
+                let top = 7.0;
+                let bottom = h - 7.0;
+                let container = D2D_RECT_F {
+                    left: x,
+                    top,
+                    right: x + media_w,
+                    bottom,
+                };
+                let bx = x + 6.0;
+                let prev = D2D_RECT_F {
+                    left: bx,
+                    top,
+                    right: bx + media_btn_w,
+                    bottom,
+                };
+                let play_pause = D2D_RECT_F {
+                    left: prev.right,
+                    top,
+                    right: prev.right + media_btn_w,
+                    bottom,
+                };
+                let next = D2D_RECT_F {
+                    left: play_pause.right,
+                    top,
+                    right: play_pause.right + media_btn_w,
+                    bottom,
+                };
+                x = container.right;
+                media_rects = Some(InlineMediaRects {
+                    container,
+                    prev,
+                    play_pause,
+                    next,
+                });
+            }
+            DockModule::PinnedApps => {
+                for (i, &orig_idx) in pinned_indices.iter().enumerate() {
+                    if i > 0 {
+                        x += eff_spacing;
+                    }
+                    let rect = D2D_RECT_F {
+                        left: x,
+                        top: 4.0,
+                        right: x + eff_slot_w,
+                        bottom: h - 4.0,
+                    };
+                    slots.push(ItemSlot {
+                        index: orig_idx,
+                        rect,
+                    });
+                    x += eff_slot_w;
+                }
+            }
+            DockModule::OpenApps => {
+                for (i, &orig_idx) in open_indices.iter().enumerate() {
+                    if i > 0 {
+                        x += eff_spacing;
+                    }
+                    let rect = D2D_RECT_F {
+                        left: x,
+                        top: 4.0,
+                        right: x + eff_slot_w,
+                        bottom: h - 4.0,
+                    };
+                    slots.push(ItemSlot {
+                        index: orig_idx,
+                        rect,
+                    });
+                    x += eff_slot_w;
+                }
+            }
+            DockModule::Usage => {
+                usage_rect = Some(D2D_RECT_F {
+                    left: x,
+                    top: 7.0,
+                    right: x + usage_w,
+                    bottom: h - 7.0,
+                });
+                x += usage_w;
+            }
+            DockModule::Tray => {
+                tray_rect = Some(D2D_RECT_F {
+                    left: x,
+                    top: 7.0,
+                    right: x + tray_w,
+                    bottom: h - 7.0,
+                });
+                x += tray_w;
+            }
+            DockModule::Clock => {
+                clock_rect = Some(D2D_RECT_F {
+                    left: x,
+                    top: 6.0,
+                    right: x + clock_w,
+                    bottom: h - 6.0,
+                });
+                x += clock_w;
+            }
+        }
     }
-    if n > 0 {
-        x -= eff_spacing;
-    }
 
-    let right_divider_x = if n > 0 && right_w > 0.0 {
-        let d = x + right_div_gap * 0.5;
-        x += right_div_gap;
-        Some(d)
-    } else {
-        None
-    };
-
-    let mut placed_right = false;
-    let usage_rect = if show_usage_icon {
-        let r = D2D_RECT_F {
-            left: x,
-            top: 7.0,
-            right: x + usage_w,
-            bottom: h - 7.0,
-        };
-        x += usage_w;
-        placed_right = true;
-        Some(r)
-    } else {
-        None
-    };
-
-    let tray_rect = if tray_w > 0.0 {
-        if placed_right {
-            x += 2.0;
-        }
-        let r = D2D_RECT_F {
-            left: x,
-            top: 7.0,
-            right: x + tray_w,
-            bottom: h - 7.0,
-        };
-        x += tray_w;
-        placed_right = true;
-        Some(r)
-    } else {
-        None
-    };
-
-    let clock_rect = if clock_w > 0.0 {
-        if placed_right {
-            x += 3.0;
-        }
-        let r = D2D_RECT_F {
-            left: x,
-            top: 6.0,
-            right: x + clock_w,
-            bottom: h - 6.0,
-        };
-        x += clock_w;
-        Some(r)
-    } else {
-        None
-    };
-
-    let width_dip = (x + pad_x).min(max_width_dip).max(160.0);
+    let width_dip = (x + pad_x).min(max_width_dip).max(120.0);
 
     DockLayoutMetrics {
         width_dip,
         height_dip: h,
         start_rect,
         media: media_rects,
-        left_divider_x,
+        dividers_x,
         slots,
-        pinned_divider_x,
-        right_divider_x,
         usage_rect,
         tray_rect,
         clock_rect,
@@ -969,7 +939,6 @@ impl DockSurface {
         hover_amounts: &[f32],
         hover_widget: HoverWidget,
         active_panel: ActivePanel,
-        unread_notifs: usize,
         icon_cache: &mut IconCache,
     ) -> bool {
         match &mut self.backend {
@@ -1066,11 +1035,13 @@ impl DockSurface {
             let pill_b = surface_col.b * 0.65 + accent_col.b * 0.35;
             let pill_a = 0.86f32;
 
-            let target_alpha = match config.appearance.backdrop {
-                BackdropStyle::Solid => bg_col.a,
-                BackdropStyle::Acrylic => (bg_col.a * 0.78).clamp(0.60, 0.92),
-                BackdropStyle::Blur => (bg_col.a * 0.85).clamp(0.68, 0.95),
+            let user_opacity = config.appearance.bar_opacity.clamp(0.0, 1.0);
+            let backdrop_mult = match config.appearance.backdrop {
+                BackdropStyle::Solid => 1.0,
+                BackdropStyle::Acrylic => 0.78,
+                BackdropStyle::Blur => 0.86,
             };
+            let target_alpha = (bg_col.a * backdrop_mult * user_opacity).clamp(0.0, 1.0);
             let fill_col = D2D1_COLOR_F {
                 r: pill_r + (bg_col.r - pill_r) * k_bg,
                 g: pill_g + (bg_col.g - pill_g) * k_bg,
@@ -1136,15 +1107,13 @@ impl DockSurface {
                     M32: ty,
                 });
 
-                self.brush_a.SetColor(&to_d2d(border_col));
-                for dx in [
-                    layout.left_divider_x,
-                    layout.pinned_divider_x,
-                    layout.right_divider_x,
-                ]
-                .into_iter()
-                .flatten()
-                {
+                self.brush_a.SetColor(&D2D1_COLOR_F {
+                    r: border_col.r,
+                    g: border_col.g,
+                    b: border_col.b,
+                    a: border_col.a * (0.35 + 0.65 * user_opacity),
+                });
+                for &dx in &layout.dividers_x {
                     rt.DrawLine(
                         D2D_POINT_2F { x: dx, y: h * 0.27 },
                         D2D_POINT_2F { x: dx, y: h * 0.73 },
@@ -1274,8 +1243,11 @@ impl DockSurface {
                 }
 
                 let base_icon_sz = config.layout.icon_size.clamp(18.0, h - 10.0);
-                for (idx, slot) in layout.slots.iter().enumerate() {
-                    let item = &items[idx];
+                for slot in &layout.slots {
+                    let idx = slot.index;
+                    let Some(item) = items.get(idx) else {
+                        continue;
+                    };
                     let hover_t = hover_amounts
                         .get(idx)
                         .copied()
@@ -1425,20 +1397,6 @@ impl DockSurface {
                         D2D1_DRAW_TEXT_OPTIONS_NONE,
                         DWRITE_MEASURING_MODE_NATURAL,
                     );
-                    if unread_notifs > 0 {
-                        self.brush_a.SetColor(&to_d2d(accent_col));
-                        rt.FillEllipse(
-                            &D2D1_ELLIPSE {
-                                point: D2D_POINT_2F {
-                                    x: clock_rect.right - 3.5,
-                                    y: clock_rect.top + 5.5,
-                                },
-                                radiusX: 2.3,
-                                radiusY: 2.3,
-                            },
-                            &self.brush_a,
-                        );
-                    }
                 }
 
                 if pushed_layer {
@@ -1452,8 +1410,14 @@ impl DockSurface {
 
             rt.SetTransform(&Matrix3x2::identity());
 
-            if t > 0.12 && config.appearance.border_width > 0.0 && border_col.a > 0.0 {
-                let ba = border_col.a * ((t - 0.12) / 0.55).clamp(0.0, 1.0);
+            if t > 0.12
+                && config.appearance.border_width > 0.0
+                && border_col.a > 0.0
+                && user_opacity > 0.03
+            {
+                let ba = border_col.a
+                    * ((t - 0.12) / 0.55).clamp(0.0, 1.0)
+                    * (user_opacity / 0.35).clamp(0.0, 1.0);
                 self.brush_a.SetColor(&D2D1_COLOR_F {
                     r: border_col.r,
                     g: border_col.g,
