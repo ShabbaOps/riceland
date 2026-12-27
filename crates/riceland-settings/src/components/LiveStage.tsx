@@ -80,9 +80,13 @@ export function LiveStage({
   const effBorderAlpha = dockOpacity <= 0.03 ? 0 : Math.min(1, dockOpacity / 0.35);
 
   const isModVisible = (m: DockModule) =>
-    Boolean(config.layout[BAR_MODULE_META[m].toggleKey]);
+    m === "pinned_apps"
+      ? config.pinned_apps.length > 0
+      : Boolean(config.layout[BAR_MODULE_META[m].toggleKey]);
   const visibleBarMods = barOrder.filter(isModVisible);
-  const hiddenBarMods = ALL_BAR_MODULES.filter((m) => !isModVisible(m));
+  const hiddenBarMods = ALL_BAR_MODULES.filter(
+    (m) => m !== "pinned_apps" && !isModVisible(m)
+  );
   const stageExpanded =
     stageMode === "expanded" ||
     (stageMode === "hover" && (stageHovered || dragOverZone === "stage-bar"));
@@ -103,10 +107,7 @@ export function LiveStage({
           </div>
         );
       case "pinned_apps": {
-        const pins =
-          config.pinned_apps.length > 0
-            ? config.pinned_apps.slice(0, 3)
-            : [{ id: "p1", name: "Br" }];
+        const pins = config.pinned_apps.slice(0, 3);
         return (
           <div className="flex items-center gap-1">
             {pins.map((a) => (
@@ -357,16 +358,18 @@ export function LiveStage({
                       }`}
                     >
                       {renderBarModPreview(m)}
-                      <button
-                        data-no-drag="true"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setBarModVisible(m, false);
-                        }}
-                        className="absolute -right-1.5 -top-1.5 hidden rounded-full border border-white/25 bg-[#12141c] p-0.5 text-zinc-300 hover:text-white group-hover:flex"
-                      >
-                        <X className="h-2.5 w-2.5" />
-                      </button>
+                      {m !== "pinned_apps" && (
+                        <button
+                          data-no-drag="true"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setBarModVisible(m, false);
+                          }}
+                          className="absolute -right-1.5 -top-1.5 hidden rounded-full border border-white/25 bg-[#12141c] p-0.5 text-zinc-300 hover:text-white group-hover:flex"
+                        >
+                          <X className="h-2.5 w-2.5" />
+                        </button>
+                      )}
                     </div>
                     {m === "start" &&
                       (config.dock_menus ?? []).map((cm) => (

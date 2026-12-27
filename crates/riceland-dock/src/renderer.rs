@@ -358,7 +358,7 @@ pub fn compute_dock_layout(
         let visible = match m {
             DockModule::Start => config.layout.show_start,
             DockModule::Media => config.layout.show_media && media.active && max_width_dip >= 380.0,
-            DockModule::PinnedApps => config.layout.show_pinned_apps && !pinned_indices.is_empty(),
+            DockModule::PinnedApps => !pinned_indices.is_empty(),
             DockModule::OpenApps => config.layout.show_open_apps && !open_indices.is_empty(),
             DockModule::Usage => config.layout.show_usage && !usage.is_empty(),
             DockModule::Tray => config.layout.show_tray_button,
@@ -619,7 +619,7 @@ pub fn compute_dock_layout(
         }
     }
 
-    let width_dip = (x + pad_x).min(max_width_dip).max(120.0);
+    let width_dip = (x + pad_x).min(max_width_dip).max(h);
 
     DockLayoutMetrics {
         width_dip,

@@ -33,7 +33,6 @@ import { AppearanceView } from "./components/AppearanceView";
 import { ControlCenterView } from "./components/ControlCenterView";
 import { DisplaysView } from "./components/DisplaysView";
 import { SystemView } from "./components/SystemView";
-import { PinnedView } from "./components/PinnedView";
 import { JsonView } from "./components/JsonView";
 
 export default function App() {
@@ -61,10 +60,6 @@ export default function App() {
   );
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
 
-  const [newName, setNewName] = useState("");
-  const [newPath, setNewPath] = useState("");
-  const [newArgs, setNewArgs] = useState("");
-
   const [customLabel, setCustomLabel] = useState("");
   const [customCmd, setCustomCmd] = useState("");
   const [customArgs, setCustomArgs] = useState("");
@@ -82,7 +77,6 @@ export default function App() {
       before?: PanelBlock
     ) => void;
     reorderTile: (fromId: string, toId: string) => void;
-    reorderPin: (fromId: string, toId: string) => void;
   } | null>(null);
 
   const startDrag = (e: React.PointerEvent, payload: DragPayload) => {
@@ -120,12 +114,8 @@ export default function App() {
         if (col?.dataset.dropCol) return `col-${col.dataset.dropCol}`;
         return null;
       }
-      if (kind === "tile") {
-        const tile = el.closest("[data-drop-tile]") as HTMLElement | null;
-        return tile?.dataset.dropTile ? `tile-${tile.dataset.dropTile}` : null;
-      }
-      const pin = el.closest("[data-drop-pin]") as HTMLElement | null;
-      return pin?.dataset.dropPin ? `pin-${pin.dataset.dropPin}` : null;
+      const tile = el.closest("[data-drop-tile]") as HTMLElement | null;
+      return tile?.dataset.dropTile ? `tile-${tile.dataset.dropTile}` : null;
     };
 
     const onMove = (e: PointerEvent) => {
@@ -182,11 +172,6 @@ export default function App() {
         const tile = el.closest("[data-drop-tile]") as HTMLElement | null;
         if (tile?.dataset.dropTile && tile.dataset.dropTile !== cur.payload.id) {
           handlers.reorderTile(cur.payload.id, tile.dataset.dropTile);
-        }
-      } else if (cur.payload.kind === "pin") {
-        const pin = el.closest("[data-drop-pin]") as HTMLElement | null;
-        if (pin?.dataset.dropPin && pin.dataset.dropPin !== cur.payload.id) {
-          handlers.reorderPin(cur.payload.id, pin.dataset.dropPin);
         }
       }
     };
@@ -441,33 +426,6 @@ export default function App() {
     });
   };
 
-  const addPinned = () => {
-    if (!newName.trim() || !newPath.trim()) return;
-    const id =
-      newName
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "-") +
-      "-" +
-      Date.now().toString(36).slice(-4);
-    persist({
-      ...config,
-      pinned_apps: [
-        ...config.pinned_apps,
-        {
-          id,
-          name: newName.trim(),
-          path: newPath.trim(),
-          args: newArgs.trim(),
-          icon_path: null,
-        },
-      ],
-    });
-    setNewName("");
-    setNewPath("");
-    setNewArgs("");
-  };
-
   const dockMenus = config.dock_menus ?? [];
   const activeMenuLayout: ControlCenterLayoutConfig =
     selectedMenuId === "start"
@@ -701,24 +659,12 @@ export default function App() {
     });
   };
 
-  const reorderPinnedApp = (fromId: string, toId: string) => {
-    if (fromId === toId) return;
-    const cur = [...config.pinned_apps];
-    const fromIdx = cur.findIndex((p) => p.id === fromId);
-    const toIdx = cur.findIndex((p) => p.id === toId);
-    if (fromIdx < 0 || toIdx < 0) return;
-    const [moved] = cur.splice(fromIdx, 1);
-    cur.splice(toIdx, 0, moved);
-    persist({ ...config, pinned_apps: cur });
-  };
-
   dropHandlersRef.current = {
     moveBarMod,
     enableViz: () =>
       persist({ ...config, layout: { ...config.layout, show_visualizer: true } }),
     dropBlock: dropBlockIntoColumn,
     reorderTile,
-    reorderPin: reorderPinnedApp,
   };
 
   const addCustomToggle = () => {
@@ -777,8 +723,6 @@ export default function App() {
     } else if (m === "clock") {
       setSelectedMenuId("clock");
       setActiveTab("control_center");
-    } else if (m === "pinned_apps") {
-      setActiveTab("pinned");
     } else {
       setActiveTab("style");
     }
@@ -835,23 +779,7 @@ export default function App() {
         accentHex={accentHex}
       />
 
-      {activeTab === "pinned" ? (
-        <PinnedView
-          config={config}
-          persist={persist}
-          onShowPinnedBlock={() => setBarModVisible("pinned_apps", true)}
-          activeDrag={activeDrag}
-          dragOverZone={dragOverZone}
-          startDrag={startDrag}
-          newName={newName}
-          setNewName={setNewName}
-          newPath={newPath}
-          setNewPath={setNewPath}
-          newArgs={newArgs}
-          setNewArgs={setNewArgs}
-          onAddPinned={addPinned}
-        />
-      ) : activeTab === "json" ? (
+      {activeTab === "json" ? (
         <JsonView
           configPath={snap.config_path}
           jsonText={jsonText}

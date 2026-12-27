@@ -153,6 +153,7 @@ fn save_config(mut config: Config, from_json: Option<bool>) -> Result<(), String
     if !from_json.unwrap_or(false) {
         let on_disk = Config::load_or_create();
         config.start_menu.pinned_apps = on_disk.start_menu.pinned_apps;
+        config.pinned_apps = on_disk.pinned_apps;
     }
     config.save()?;
     if !notify_running_dock() && config.enabled {

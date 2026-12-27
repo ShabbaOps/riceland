@@ -12,7 +12,6 @@ export type NavTab =
   | "style"
   | "control_center"
   | "displays"
-  | "pinned"
   | "system"
   | "json";
 export type StageMode = "hover" | "expanded" | "pill";
@@ -21,8 +20,7 @@ export type DragPayload =
   | { kind: "bar_mod"; id: DockModule; label: string }
   | { kind: "add_viz"; label: string }
   | { kind: "block"; id: PanelBlock; label: string }
-  | { kind: "tile"; id: string; label: string }
-  | { kind: "pin"; id: string; label: string };
+  | { kind: "tile"; id: string; label: string };
 
 export type ActiveDrag = {
   payload: DragPayload;

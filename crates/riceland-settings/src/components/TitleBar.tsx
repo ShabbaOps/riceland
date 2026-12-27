@@ -5,7 +5,6 @@ import {
   Minus,
   Monitor,
   Palette,
-  Pin,
   RefreshCw,
   RotateCcw,
   Settings2,
@@ -20,7 +19,6 @@ const NAV_ITEMS: [NavTab, string, typeof Palette][] = [
   ["style", "Style", Palette],
   ["control_center", "Menus", SlidersHorizontal],
   ["displays", "Displays", Monitor],
-  ["pinned", "Pinned", Pin],
   ["system", "System", Settings2],
   ["json", "JSON", Code2],
 ];
