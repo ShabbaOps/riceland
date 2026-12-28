@@ -6,8 +6,8 @@ use std::process::Command;
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER,
-    HKEY_LOCAL_MACHINE, KEY_READ, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
+    RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CLASSES_ROOT,
+    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
 };
 use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::UI::Shell::{
@@ -28,6 +28,7 @@ pub struct StartAppEntry {
     pub name: String,
     pub name_lower: String,
     pub lnk_path: String,
+    pub icon_path: Option<String>,
     pub kind: StartEntryKind,
     pub keywords: Vec<String>,
     pub subtitle: Option<String>,
@@ -50,6 +51,7 @@ fn feature(name: &str, target: &str, subtitle: &str, keywords: &[&str]) -> Start
         name: name.to_string(),
         name_lower: name.to_lowercase(),
         lnk_path: target.to_string(),
+        icon_path: None,
         kind: StartEntryKind::WindowsSetting,
         keywords: kw,
         subtitle: Some(subtitle.to_string()),
@@ -416,6 +418,7 @@ pub fn index_start_menu_apps() -> Vec<StartAppEntry> {
     }
 
     collect_apps_folder(&mut seen, &mut apps);
+    collect_playnite_games(&mut seen, &mut apps);
 
     for feat in windows_feature_entries() {
         if seen.insert(format!("__win__:{}", feat.name_lower)) {
@@ -514,6 +517,7 @@ fn walk_shortcuts(dir: &Path, seen: &mut HashSet<String>, out: &mut Vec<StartApp
                     name,
                     name_lower: lower,
                     lnk_path: path.to_string_lossy().to_string(),
+                    icon_path: None,
                     kind: StartEntryKind::App,
                     keywords: Vec::new(),
                     subtitle: None,
@@ -569,6 +573,7 @@ fn collect_apps_folder(seen: &mut HashSet<String>, out: &mut Vec<StartAppEntry>)
                         name,
                         name_lower: lower,
                         lnk_path: format!("shell:AppsFolder\\{aumid}"),
+                        icon_path: None,
                         kind: StartEntryKind::App,
                         keywords: Vec::new(),
                         subtitle: None,
@@ -576,6 +581,179 @@ fn collect_apps_folder(seen: &mut HashSet<String>, out: &mut Vec<StartAppEntry>)
                 }
             }
             fetched = 0;
+        }
+    }
+}
+
+fn read_playnite_uri_exe_dir() -> (Option<PathBuf>, Option<String>) {
+    let reg_paths = [
+        (
+            HKEY_CURRENT_USER,
+            r"Software\Classes\playnite\shell\open\command",
+        ),
+        (HKEY_CLASSES_ROOT, r"playnite\shell\open\command"),
+    ];
+    for (hive, subkey) in reg_paths {
+        let wide: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            let mut hkey = HKEY::default();
+            if RegOpenKeyExW(hive, PCWSTR(wide.as_ptr()), 0, KEY_READ, &mut hkey).is_ok() {
+                let raw = read_reg_string(hkey, "");
+                let _ = RegCloseKey(hkey);
+                if let Some(cmd) = raw {
+                    let (exe, _) = parse_uninstall_command(&cmd);
+                    if !exe.is_empty() {
+                        let p = PathBuf::from(&exe);
+                        if let Some(parent) = p.parent() {
+                            return (Some(parent.to_path_buf()), Some(exe));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (None, None)
+}
+
+fn resolve_playnite_db_from_dir(base_dir: &Path) -> Option<PathBuf> {
+    let cfg_path = base_dir.join("config.json");
+    if let Ok(text) = fs::read_to_string(&cfg_path) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(db) = val.get("DatabasePath").and_then(|v| v.as_str()) {
+                let trimmed = db.trim();
+                if !trimmed.is_empty() {
+                    let p = PathBuf::from(trimmed);
+                    let resolved = if p.is_absolute() { p } else { base_dir.join(p) };
+                    if resolved.join("games").is_dir() {
+                        return Some(resolved);
+                    }
+                }
+            }
+        }
+    }
+    let default_lib = base_dir.join("library");
+    if default_lib.join("games").is_dir() {
+        return Some(default_lib);
+    }
+    None
+}
+
+fn parse_playnite_game_entry(
+    raw_json: &str,
+    fallback_id: &str,
+    files_dir: &Path,
+    playnite_exe: Option<&str>,
+) -> Option<StartAppEntry> {
+    let val: serde_json::Value = serde_json::from_str(raw_json).ok()?;
+    let installed = val
+        .get("IsInstalled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let hidden = val.get("Hidden").and_then(|v| v.as_bool()).unwrap_or(false);
+    if !installed || hidden {
+        return None;
+    }
+    let name = val.get("Name").and_then(|v| v.as_str())?.trim().to_string();
+    if name.is_empty() {
+        return None;
+    }
+    let id = val
+        .get("Id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_id)
+        .to_string();
+    if id.is_empty() {
+        return None;
+    }
+
+    let resolve_media = |field: &str| -> Option<String> {
+        let rel = val.get(field).and_then(|v| v.as_str())?.trim();
+        if rel.is_empty() || rel.starts_with("http://") || rel.starts_with("https://") {
+            return None;
+        }
+        let p = PathBuf::from(rel);
+        let full = if p.is_absolute() {
+            p
+        } else {
+            files_dir.join(p)
+        };
+        full.is_file().then(|| full.to_string_lossy().to_string())
+    };
+
+    let icon_path = resolve_media("Icon")
+        .or_else(|| resolve_media("CoverImage"))
+        .or_else(|| playnite_exe.map(str::to_string));
+
+    let lower = name.to_lowercase();
+    Some(StartAppEntry {
+        name,
+        name_lower: lower.clone(),
+        lnk_path: format!("playnite://playnite/start/{id}"),
+        icon_path,
+        kind: StartEntryKind::App,
+        keywords: vec!["playnite".into(), "game".into(), lower],
+        subtitle: Some("Playnite Game".into()),
+    })
+}
+
+fn collect_playnite_games(seen: &mut HashSet<String>, out: &mut Vec<StartAppEntry>) {
+    let mut base_dirs: Vec<PathBuf> = Vec::new();
+    let (uri_dir, uri_exe) = read_playnite_uri_exe_dir();
+    if let Some(d) = uri_dir {
+        base_dirs.push(d);
+    }
+    if let Ok(ad) = std::env::var("APPDATA") {
+        base_dirs.push(PathBuf::from(ad).join("Playnite"));
+    }
+    if let Ok(lad) = std::env::var("LOCALAPPDATA") {
+        base_dirs.push(PathBuf::from(lad).join("Playnite"));
+    }
+
+    let mut lib_dirs: Vec<PathBuf> = Vec::new();
+    for base in base_dirs {
+        if let Some(lib) = resolve_playnite_db_from_dir(&base) {
+            if !lib_dirs.iter().any(|existing| {
+                existing
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&lib.to_string_lossy())
+            }) {
+                lib_dirs.push(lib);
+            }
+        }
+    }
+
+    for lib_dir in lib_dirs {
+        let games_dir = lib_dir.join("games");
+        let files_dir = lib_dir.join("files");
+        let Ok(entries) = fs::read_dir(&games_dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_none_or(|e| !e.eq_ignore_ascii_case("json"))
+            {
+                continue;
+            }
+            let fallback_id = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
+            if let Some(game) =
+                parse_playnite_game_entry(&text, &fallback_id, &files_dir, uri_exe.as_deref())
+            {
+                if seen.insert(game.name_lower.clone()) {
+                    out.push(game);
+                }
+            }
         }
     }
 }
@@ -890,6 +1068,7 @@ mod tests {
             name: "Discord".into(),
             name_lower: "discord".into(),
             lnk_path: r"C:\Users\me\Discord.lnk".into(),
+            icon_path: None,
             kind: StartEntryKind::App,
             keywords: Vec::new(),
             subtitle: None,
@@ -917,5 +1096,17 @@ mod tests {
         let (m_exe, m_args) = parse_uninstall_command("MsiExec.exe /I{12345678-ABCD}");
         assert_eq!(m_exe, "MsiExec.exe");
         assert_eq!(m_args, "/X{12345678-ABCD}");
+    }
+
+    #[test]
+    fn parses_playnite_game_json_entry() {
+        let json = r#"{"Id":"abc-123","Name":"Hollow Knight","IsInstalled":true,"Hidden":false}"#;
+        let entry = parse_playnite_game_entry(json, "abc-123", Path::new("."), None).expect("game");
+        assert_eq!(entry.name, "Hollow Knight");
+        assert_eq!(entry.lnk_path, "playnite://playnite/start/abc-123");
+        assert_eq!(entry.subtitle.as_deref(), Some("Playnite Game"));
+
+        let uninstalled = r#"{"Id":"def-456","Name":"Uninstalled","IsInstalled":false}"#;
+        assert!(parse_playnite_game_entry(uninstalled, "def-456", Path::new("."), None).is_none());
     }
 }

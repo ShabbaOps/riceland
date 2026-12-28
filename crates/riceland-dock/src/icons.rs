@@ -108,6 +108,9 @@ impl IconCache {
         aumid: Option<&str>,
         icon_snapshot: Option<&[u8]>,
     ) -> IconBitmap {
+        if exe_path.to_lowercase().ends_with("riceland.exe") {
+            return self.get_riceland_logo();
+        }
         let key = format!("tray:{}", aumid.unwrap_or(exe_path).to_lowercase());
         if let Some(bmp) = self.by_key.get(&key) {
             return bmp.clone();
@@ -135,8 +138,20 @@ impl IconCache {
         if let Some(bmp) = self.by_key.get(&key) {
             return bmp.clone();
         }
+        let lower = key.as_str();
+        let is_image = lower.ends_with(".png")
+            || lower.ends_with(".jpg")
+            || lower.ends_with(".jpeg")
+            || lower.ends_with(".webp")
+            || lower.ends_with(".bmp")
+            || lower.ends_with(".gif");
         let bmp = if path.starts_with("shell:") {
             extract_icon_from_shell_parsing_name(path)
+        } else if is_image {
+            std::fs::read(path)
+                .ok()
+                .and_then(|bytes| decode_png_bytes(&bytes))
+                .or_else(|| extract_icon_from_path(path))
         } else {
             extract_icon_from_path(path)
         }
@@ -145,7 +160,6 @@ impl IconCache {
         bmp
     }
 
-    #[allow(dead_code)]
     pub fn get_riceland_logo(&mut self) -> IconBitmap {
         let key = "__riceland_logo__";
         if let Some(bmp) = self.by_key.get(key) {

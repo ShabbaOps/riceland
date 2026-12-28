@@ -62,6 +62,8 @@ pub struct LayoutConfig {
     pub fullscreen_work_area: bool,
     #[serde(default = "default_true")]
     pub hover_expand: bool,
+    #[serde(default = "default_true")]
+    pub animations: bool,
     #[serde(default = "default_hover_threshold")]
     pub hover_threshold: i32,
     #[serde(default = "default_collapsed_width")]
@@ -171,6 +173,7 @@ impl Default for LayoutConfig {
         Self {
             fullscreen_work_area: true,
             hover_expand: true,
+            animations: true,
             hover_threshold: default_hover_threshold(),
             collapsed_width: default_collapsed_width(),
             collapsed_height: default_collapsed_height(),

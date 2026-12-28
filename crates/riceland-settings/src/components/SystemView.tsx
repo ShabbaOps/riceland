@@ -266,6 +266,69 @@ export function SystemView({
           />
 
           <VisualSettingCard
+            title="Smooth animations"
+            desc="Animates dock morphing, icon hover, and menu pop-ups."
+            checked={config.layout.animations ?? true}
+            accent={accent}
+            onToggle={() =>
+              persist({
+                ...config,
+                layout: {
+                  ...config.layout,
+                  animations: !(config.layout.animations ?? true),
+                },
+              })
+            }
+            graphic={
+              <div className="flex h-full w-full flex-col items-center justify-end gap-2 pb-1">
+                <div
+                  className="flex h-8 w-20 items-center justify-center rounded-lg border transition-all"
+                  style={{
+                    borderColor:
+                      config.layout.animations ?? true
+                        ? `${accent}88`
+                        : "rgba(255,255,255,0.16)",
+                    background:
+                      config.layout.animations ?? true
+                        ? `${accent}1e`
+                        : "rgba(255,255,255,0.05)",
+                    transform:
+                      config.layout.animations ?? true
+                        ? "translateY(-2px)"
+                        : "translateY(0px)",
+                  }}
+                >
+                  <div className="flex items-end gap-1">
+                    {[6, 10, 14].map((h, i) => (
+                      <span
+                        key={i}
+                        className="w-1.5 rounded-full"
+                        style={{
+                          height: h,
+                          background:
+                            config.layout.animations ?? true
+                              ? accent
+                              : "rgba(255,255,255,0.28)",
+                          opacity: 0.45 + i * 0.25,
+                        }}
+                      />
+                    ))}
+                  </div>
+                </div>
+                <div
+                  className="h-1.5 w-14 rounded-full"
+                  style={{
+                    background:
+                      config.layout.animations ?? true
+                        ? accent
+                        : "rgba(255,255,255,0.22)",
+                  }}
+                />
+              </div>
+            }
+          />
+
+          <VisualSettingCard
             title="Hide audio waves in full-screen"
             desc="Hides wave bars on any monitor running full-screen."
             checked={config.layout.hide_visualizer_in_fullscreen}

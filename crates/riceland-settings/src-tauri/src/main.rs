@@ -4,27 +4,36 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
+use std::sync::atomic::{AtomicIsize, Ordering};
 
 use riceland_core::{Config, PresetInfo, WindowsTaskbarSettings};
 use serde::Serialize;
 use tauri::Manager;
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_TRANSIENTWINDOW,
     DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DWMWCP_ROUND,
+    DWMWCP_DONOTROUND, DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFO,
+    MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, PostMessageW, SetForegroundWindow, ShowWindow, MONITORINFOF_PRIMARY, SW_RESTORE,
-    SW_SHOWNORMAL, WM_APP,
+    CallWindowProcW, FindWindowW, GetWindowLongPtrW, GetWindowRect, IsZoomed, PostMessageW,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_WNDPROC, GWL_STYLE,
+    HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+    MINMAXINFO, MONITORINFOF_PRIMARY, NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE, SW_SHOWNORMAL, WM_APP, WM_GETMINMAXINFO,
+    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT, WM_SIZE, WNDPROC, WS_CAPTION,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
+
+static ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
 
 const WM_APP_CONFIG_CHANGED: u32 = WM_APP + 20;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -333,6 +342,154 @@ fn win_toggle_maximize(window: tauri::WebviewWindow) {
     } else {
         let _ = window.maximize();
     }
+    if let Ok(raw) = window.hwnd() {
+        strip_native_caption(HWND(raw.0 as *mut _));
+    }
+}
+
+fn strip_native_caption(hwnd: HWND) {
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let cleaned = (style & !(WS_CAPTION.0 | WS_SYSMENU.0))
+            | WS_POPUP.0
+            | WS_THICKFRAME.0
+            | WS_MINIMIZEBOX.0
+            | WS_MAXIMIZEBOX.0;
+        if cleaned != style {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, cleaned as isize);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND::default(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
+fn update_window_corners(hwnd: HWND) {
+    unsafe {
+        let corner = if IsZoomed(hwnd).as_bool() {
+            DWMWCP_DONOTROUND
+        } else {
+            DWMWCP_ROUND
+        };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &corner as *const _ as *const _,
+            std::mem::size_of_val(&corner) as u32,
+        );
+    }
+}
+
+unsafe extern "system" fn frameless_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_NCCALCSIZE => {
+            if wparam.0 != 0 && IsZoomed(hwnd).as_bool() {
+                let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
+                let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(mon, &mut mi).as_bool() {
+                    params.rgrc[0] = mi.rcWork;
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_NCPAINT => {
+            return LRESULT(0);
+        }
+        WM_NCACTIVATE => {
+            return LRESULT(1);
+        }
+        WM_NCHITTEST => {
+            if IsZoomed(hwnd).as_bool() {
+                return LRESULT(HTCLIENT as isize);
+            }
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut wr = RECT::default();
+            if GetWindowRect(hwnd, &mut wr).is_ok() {
+                let b = 7;
+                let left = x < wr.left + b;
+                let right = x >= wr.right - b;
+                let top = y < wr.top + b;
+                let bottom = y >= wr.bottom - b;
+                let hit = match (left, right, top, bottom) {
+                    (true, _, true, _) => HTTOPLEFT,
+                    (_, true, true, _) => HTTOPRIGHT,
+                    (true, _, _, true) => HTBOTTOMLEFT,
+                    (_, true, _, true) => HTBOTTOMRIGHT,
+                    (true, _, _, _) => HTLEFT,
+                    (_, true, _, _) => HTRIGHT,
+                    (_, _, true, _) => HTTOP,
+                    (_, _, _, true) => HTBOTTOM,
+                    _ => HTCLIENT,
+                };
+                return LRESULT(hit as isize);
+            }
+            return LRESULT(HTCLIENT as isize);
+        }
+        WM_GETMINMAXINFO => {
+            let orig = ORIG_WNDPROC.load(Ordering::Acquire);
+            if orig != 0 {
+                let proc: WNDPROC = Some(std::mem::transmute::<
+                    isize,
+                    unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
+                >(orig));
+                let _ = CallWindowProcW(proc, hwnd, msg, wparam, lparam);
+            }
+            let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(mon, &mut mi).as_bool() {
+                let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
+                mmi.ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
+                mmi.ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
+                mmi.ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
+                mmi.ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
+            }
+            return LRESULT(0);
+        }
+        WM_SIZE => {
+            update_window_corners(hwnd);
+        }
+        _ => {}
+    }
+
+    let orig = ORIG_WNDPROC.load(Ordering::Acquire);
+    if orig != 0 {
+        let proc: WNDPROC = Some(std::mem::transmute::<
+            isize,
+            unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
+        >(orig));
+        CallWindowProcW(proc, hwnd, msg, wparam, lparam)
+    } else {
+        LRESULT(0)
+    }
+}
+
+fn install_frameless_subclass(hwnd: HWND) {
+    unsafe {
+        if ORIG_WNDPROC.load(Ordering::Acquire) == 0 {
+            let prev =
+                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, frameless_wndproc as *const () as isize);
+            ORIG_WNDPROC.store(prev, Ordering::Release);
+        }
+    }
 }
 
 #[tauri::command]
@@ -346,7 +503,18 @@ fn win_start_drag(window: tauri::WebviewWindow) {
 }
 
 fn apply_glass_window(hwnd: HWND) {
+    install_frameless_subclass(hwnd);
+    strip_native_caption(hwnd);
     unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            HWND::default(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
         let margins = MARGINS {
             cxLeftWidth: -1,
             cxRightWidth: -1,
@@ -361,13 +529,7 @@ fn apply_glass_window(hwnd: HWND) {
             &dark as *const _ as *const _,
             std::mem::size_of::<i32>() as u32,
         );
-        let corner = DWMWCP_ROUND;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            &corner as *const _ as *const _,
-            std::mem::size_of_val(&corner) as u32,
-        );
+        update_window_corners(hwnd);
         let backdrop = DWMSBT_TRANSIENTWINDOW;
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -424,6 +586,13 @@ fn main() {
                 }
             }
             Ok(())
+        })
+        .on_window_event(|win, event| {
+            if matches!(event, tauri::WindowEvent::Resized(_)) {
+                if let Ok(raw) = win.hwnd() {
+                    strip_native_caption(HWND(raw.0 as *mut _));
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             get_snapshot,

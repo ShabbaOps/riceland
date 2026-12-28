@@ -1,8 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use windows::core::{w, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, RECT};
+use windows::core::{w, GUID, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HWND, LPARAM, RECT};
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
@@ -18,6 +19,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_B,
     VK_LWIN,
 };
+use windows::Win32::UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DEFAULT};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindowLongW, GetWindowRect, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow,
@@ -68,9 +70,29 @@ pub fn collect_running_tray_apps() -> Vec<TrayAppItem> {
         if seen_exes.contains(&reg_fname) {
             continue;
         }
-        if let Some((pids, live_path)) = running.get(&reg_fname) {
+        if let Some((pids, live_path_opt)) = running.get(&reg_fname) {
             seen_exes.insert(reg_fname.clone());
-            let live_tail = live_path
+            let resolved_candidates: Vec<(String, &str, Option<&Vec<u8>>)> = candidates
+                .iter()
+                .map(|(ep, tip, snap)| (resolve_known_folder_path(ep), tip.as_str(), snap.as_ref()))
+                .collect();
+            let resolved_path = live_path_opt
+                .clone()
+                .or_else(|| {
+                    resolved_candidates
+                        .iter()
+                        .find(|(rp, _, _)| !rp.is_empty() && Path::new(rp).exists())
+                        .map(|(rp, _, _)| rp.clone())
+                })
+                .or_else(|| {
+                    resolved_candidates
+                        .iter()
+                        .find(|(rp, _, _)| !rp.is_empty())
+                        .map(|(rp, _, _)| rp.clone())
+                })
+                .unwrap_or_else(|| reg_fname.clone());
+
+            let live_tail = resolved_path
                 .split('\\')
                 .rev()
                 .take(2)
@@ -80,22 +102,34 @@ pub fn collect_running_tray_apps() -> Vec<TrayAppItem> {
                 .collect::<Vec<_>>()
                 .join("\\")
                 .to_lowercase();
-            let reg_tooltip = candidates
+            let reg_tooltip = resolved_candidates
                 .iter()
-                .find(|(ep, tip, _)| !tip.is_empty() && ep.to_lowercase().ends_with(&live_tail))
-                .or_else(|| candidates.iter().find(|(_, tip, _)| !tip.is_empty()))
-                .map(|(_, tip, _)| tip.as_str())
+                .find(|(rp, tip, _)| !tip.is_empty() && rp.to_lowercase().ends_with(&live_tail))
+                .or_else(|| {
+                    resolved_candidates
+                        .iter()
+                        .find(|(_, tip, _)| !tip.is_empty())
+                })
+                .map(|(_, tip, _)| *tip)
                 .unwrap_or("");
-            let icon_snapshot = candidates
+            let icon_snapshot = resolved_candidates
                 .iter()
-                .find(|(ep, _, snap)| snap.is_some() && ep.to_lowercase().ends_with(&live_tail))
-                .or_else(|| candidates.iter().find(|(_, _, snap)| snap.is_some()))
-                .and_then(|(_, _, snap)| snap.clone());
+                .filter(|(rp, _, snap)| {
+                    snap.is_some_and(|b| !b.is_empty()) && rp.to_lowercase().ends_with(&live_tail)
+                })
+                .max_by_key(|(_, _, snap)| snap.map_or(0, Vec::len))
+                .or_else(|| {
+                    resolved_candidates
+                        .iter()
+                        .filter(|(_, _, snap)| snap.is_some_and(|b| !b.is_empty()))
+                        .max_by_key(|(_, _, snap)| snap.map_or(0, Vec::len))
+                })
+                .and_then(|(_, _, snap)| snap.cloned());
             let aumid = pids.iter().find_map(|&pid| query_pid_aumid(pid));
-            let clean_name = clean_tooltip(reg_tooltip, live_path);
+            let clean_name = clean_tooltip(reg_tooltip, &resolved_path);
             items.push(TrayAppItem {
                 name: clean_name,
-                exe_path: live_path.clone(),
+                exe_path: resolved_path,
                 aumid,
                 icon_snapshot,
                 pids: pids.clone(),
@@ -134,13 +168,74 @@ fn clean_tooltip(raw_tooltip: &str, exe_path: &str) -> String {
         "wallpaper64" | "wallpaper32" => "Wallpaper Engine".into(),
         "whatsapp.root" => "WhatsApp".into(),
         "asusns" => "Sonic Suite".into(),
+        "asus driverhub" => "ASUS DriverHub".into(),
+        "cloudflare warp" => "Cloudflare WARP".into(),
+        "ollama app" => "Ollama".into(),
+        "rvrvpngui" => "Radmin VPN".into(),
+        "unigetui" => "UniGetUI".into(),
+        "everything" => "Everything".into(),
+        "powertoys" => "PowerToys".into(),
+        "onedrive" => "OneDrive".into(),
+        "windhawk" => "Windhawk".into(),
         "twinkle tray" => "Twinkle Tray".into(),
         _ => stem.to_string(),
     }
 }
 
-fn enumerate_running_processes() -> HashMap<String, (Vec<u32>, String)> {
-    let mut map: HashMap<String, (Vec<u32>, String)> = HashMap::new();
+fn parse_guid_braced(s: &str) -> Option<GUID> {
+    let inner = s.strip_prefix('{')?.strip_suffix('}')?;
+    let parts: Vec<&str> = inner.split('-').collect();
+    if parts.len() != 5 {
+        return None;
+    }
+    let d1 = u32::from_str_radix(parts[0], 16).ok()?;
+    let d2 = u16::from_str_radix(parts[1], 16).ok()?;
+    let d3 = u16::from_str_radix(parts[2], 16).ok()?;
+    let d4_hi = u16::from_str_radix(parts[3], 16).ok()?;
+    let d4_lo = u64::from_str_radix(parts[4], 16).ok()?;
+    let d4 = [
+        (d4_hi >> 8) as u8,
+        d4_hi as u8,
+        (d4_lo >> 40) as u8,
+        (d4_lo >> 32) as u8,
+        (d4_lo >> 24) as u8,
+        (d4_lo >> 16) as u8,
+        (d4_lo >> 8) as u8,
+        d4_lo as u8,
+    ];
+    Some(GUID::from_values(d1, d2, d3, d4))
+}
+
+fn resolve_known_folder_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('{') {
+        return trimmed.to_string();
+    }
+    let Some(end) = trimmed.find('}') else {
+        return trimmed.to_string();
+    };
+    let guid_str = &trimmed[..=end];
+    let rest = trimmed[end + 1..].trim_start_matches('\\');
+    if let Some(guid) = parse_guid_braced(guid_str) {
+        unsafe {
+            if let Ok(pwstr) = SHGetKnownFolderPath(&guid, KF_FLAG_DEFAULT, HANDLE::default()) {
+                let base = pwstr.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(pwstr.0 as *const core::ffi::c_void));
+                if !base.is_empty() {
+                    return if rest.is_empty() {
+                        base
+                    } else {
+                        format!("{}\\{}", base.trim_end_matches('\\'), rest)
+                    };
+                }
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+fn enumerate_running_processes() -> HashMap<String, (Vec<u32>, Option<String>)> {
+    let mut map: HashMap<String, (Vec<u32>, Option<String>)> = HashMap::new();
     unsafe {
         let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
             return map;
@@ -157,9 +252,13 @@ fn enumerate_running_processes() -> HashMap<String, (Vec<u32>, String)> {
                     .position(|&c| c == 0)
                     .unwrap_or(entry.szExeFile.len());
                 let fname = String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase();
-                if let Some((pids, _)) = map.get_mut(&fname) {
+                if let Some((pids, path_opt)) = map.get_mut(&fname) {
                     pids.push(entry.th32ProcessID);
-                } else if let Some(full) = query_process_path(entry.th32ProcessID) {
+                    if path_opt.is_none() {
+                        *path_opt = query_process_path(entry.th32ProcessID);
+                    }
+                } else {
+                    let full = query_process_path(entry.th32ProcessID);
                     map.insert(fname, (vec![entry.th32ProcessID], full));
                 }
                 if Process32NextW(snap, &mut entry).is_err() {
@@ -435,5 +534,19 @@ pub fn terminate_tray_app(pids: &[u32]) {
                 let _ = CloseHandle(handle);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_program_files_known_folder_guid() {
+        let resolved = resolve_known_folder_path(
+            "{6D809377-6AF0-444B-8957-A3773F02200E}\\Everything\\Everything.exe",
+        );
+        assert!(!resolved.starts_with('{'));
+        assert!(resolved.ends_with("\\Everything\\Everything.exe"));
     }
 }

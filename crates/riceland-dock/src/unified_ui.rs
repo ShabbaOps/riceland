@@ -22,10 +22,13 @@ use crate::control_center::{
     SystemControlStatus, WifiListState,
 };
 use crate::icons::{IconBitmap, IconCache};
-use crate::media::MediaState;
+use crate::media::{MediaAction, MediaState};
 use crate::notifications::NotificationState;
 use crate::panels_ui::{draw_gear_glyph, draw_power_glyph, draw_sun_glyph};
-use crate::renderer::{create_software_rt, D2DContext};
+use crate::renderer::{
+    create_software_rt, draw_next_icon, draw_pause_icon, draw_play_icon, draw_prev_icon,
+    draw_rounded_bitmap, D2DContext,
+};
 use crate::start_menu::{PowerAction, StartAppEntry, StartEntryKind};
 use crate::tray_apps::TrayAppItem;
 use crate::usage::ToolUsage;
@@ -101,6 +104,9 @@ pub struct UnifiedLayout {
     pub apps_row_rects: Vec<(usize, D2D_RECT_F)>,
     pub apps_divider_y: Option<f32>,
     pub apps_power_rects: Vec<(PowerAction, D2D_RECT_F)>,
+    pub tray_list_area: Option<D2D_RECT_F>,
+    pub tray_total_rows: usize,
+    pub tray_visible_rows: usize,
     pub tray_item_rects: Vec<(usize, D2D_RECT_F)>,
     pub media_prev_rect: Option<D2D_RECT_F>,
     pub media_play_rect: Option<D2D_RECT_F>,
@@ -164,6 +170,9 @@ pub fn compute_unified_layout(
     apps_is_search: bool,
     apps_scroll: usize,
     tray_items: &[TrayAppItem],
+    tray_scroll: usize,
+    max_w_dip: f32,
+    max_h_dip: f32,
 ) -> UnifiedLayout {
     let raw_tiles = collect_configured_tiles(config);
     let pad = 12.0f32;
@@ -190,18 +199,39 @@ pub fn compute_unified_layout(
     let enabled_stack = layout_cfg.normalized_stack();
     let use_stack = layout_cfg.mode == PanelLayoutMode::Stack || enabled_stack.len() <= 1;
 
+    let eff_max_w = max_w_dip.max(320.0);
+    let eff_max_h = max_h_dip.clamp(280.0, 660.0);
+
     let (width_dip, height_dip) = if use_stack {
-        let w = 376.0f32;
+        let w = 376.0f32.min(eff_max_w);
+        let raw_sum: f32 = enabled_stack
+            .iter()
+            .map(|b| preferred_block_height(*b, raw_tiles.len(), subview))
+            .sum();
+        let gaps_h = (enabled_stack.len().saturating_sub(1) as f32) * gap;
+        let max_inner_h = (eff_max_h - pad * 2.0).max(160.0);
+        let total_inner = (raw_sum + gaps_h).min(max_inner_h);
+        let scale_h = if raw_sum > 0.0 && raw_sum + gaps_h > max_inner_h {
+            ((max_inner_h - gaps_h) / raw_sum).clamp(0.55, 1.0)
+        } else {
+            1.0
+        };
         let mut y = pad;
         for (idx, block) in enabled_stack.iter().enumerate() {
-            let h = preferred_block_height(*block, raw_tiles.len(), subview);
+            let h = if idx + 1 == enabled_stack.len() && scale_h < 1.0 {
+                (pad + total_inner - y).max(88.0)
+            } else {
+                (preferred_block_height(*block, raw_tiles.len(), subview) * scale_h)
+                    .round()
+                    .max(88.0)
+            };
             assign_block(
                 *block,
                 D2D_RECT_F {
                     left: pad,
                     top: y,
                     right: w - pad,
-                    bottom: y + h,
+                    bottom: (y + h).min(pad + total_inner),
                 },
             );
             y += h;
@@ -209,7 +239,7 @@ pub fn compute_unified_layout(
                 y += gap;
             }
         }
-        (w, (y + pad).clamp(160.0, 620.0))
+        (w, (y + pad).clamp(160.0, eff_max_h))
     } else {
         let columns = layout_cfg.normalized_columns();
         let col_count = columns.len().clamp(1, 3);
@@ -217,7 +247,8 @@ pub fn compute_unified_layout(
             1 => 376.0f32,
             2 => 684.0f32,
             _ => 984.0f32,
-        };
+        }
+        .min(eff_max_w);
         let col_w = (w - pad * 2.0 - gap * (col_count as f32 - 1.0)) / col_count as f32;
 
         let col_need = |blocks: &[PanelBlock]| -> f32 {
@@ -227,16 +258,17 @@ pub fn compute_unified_layout(
                 .sum();
             sum + (blocks.len().saturating_sub(1) as f32) * gap
         };
-        let min_h = if enabled_stack.len() <= 2 {
+        let min_h: f32 = if enabled_stack.len() <= 2 {
             256.0
         } else {
             420.0
         };
+        let max_col_h = (eff_max_h - pad * 2.0).clamp(240.0, 596.0);
         let total_col_h = columns
             .iter()
             .map(|c| col_need(c))
             .fold(0.0f32, f32::max)
-            .clamp(min_h, 580.0);
+            .clamp(min_h.min(max_col_h), max_col_h);
 
         let mut place_col = |blocks: &[PanelBlock], x0: f32, x1: f32| {
             if blocks.is_empty() {
@@ -796,30 +828,59 @@ pub fn compute_unified_layout(
         }
     }
 
+    let mut tray_list_area = None;
+    let mut tray_total_rows = 0usize;
+    let mut tray_visible_rows = 0usize;
     let mut tray_item_rects = Vec::new();
     if let Some(tr) = tray_rect {
         let tl = tr.left + 12.0;
         let tr_r = tr.right - 12.0;
         let top = tr.top + 34.0;
         let bot = tr.bottom - 10.0;
-        let cols = 5usize;
+        tray_list_area = Some(D2D_RECT_F {
+            left: tr.left,
+            top: top - 2.0,
+            right: tr.right,
+            bottom: bot + 2.0,
+        });
         let tgap = 6.0f32;
-        let cw = ((tr_r - tl) - tgap * (cols as f32 - 1.0)) / cols as f32;
-        let ch = cw.clamp(30.0, 42.0);
-        let max_rows = (((bot - top + tgap) / (ch + tgap)).floor() as usize).clamp(1, 5);
-        for (i, _) in tray_items.iter().take(cols * max_rows).enumerate() {
-            let c = i % cols;
-            let r = i / cols;
+        let full_w = (tr_r - tl).max(120.0);
+        let cols = (((full_w + tgap) / (38.0 + tgap)).floor() as usize).clamp(4, 8);
+        let total_rows = tray_items.len().div_ceil(cols);
+        tray_total_rows = total_rows;
+
+        let est_cw = (full_w - tgap * (cols as f32 - 1.0)) / cols as f32;
+        let ch = est_cw.clamp(30.0, 40.0);
+        let vis_rows = (((bot - top + tgap) / (ch + tgap)).floor() as usize).clamp(1, 10);
+        tray_visible_rows = vis_rows;
+
+        let scrollable = total_rows > vis_rows;
+        let grid_r = if scrollable { tr_r - 8.0 } else { tr_r };
+        let cw = ((grid_r - tl) - tgap * (cols as f32 - 1.0)) / cols as f32;
+        let cell_h = cw.clamp(30.0, 40.0);
+        let max_scroll = total_rows.saturating_sub(vis_rows);
+        let eff_scroll = tray_scroll.min(max_scroll);
+
+        let start_idx = eff_scroll * cols;
+        for (vis_i, (abs_idx, _)) in tray_items
+            .iter()
+            .enumerate()
+            .skip(start_idx)
+            .take(cols * vis_rows)
+            .enumerate()
+        {
+            let c = vis_i % cols;
+            let r = vis_i / cols;
             let x0 = tl + c as f32 * (cw + tgap);
-            let y0 = top + r as f32 * (ch + tgap);
-            if y0 + ch <= bot + 2.0 {
+            let y0 = top + r as f32 * (cell_h + tgap);
+            if y0 + cell_h <= bot + 3.0 {
                 tray_item_rects.push((
-                    i,
+                    abs_idx,
                     D2D_RECT_F {
                         left: x0,
                         top: y0,
                         right: x0 + cw,
-                        bottom: y0 + ch,
+                        bottom: y0 + cell_h,
                     },
                 ));
             }
@@ -905,6 +966,9 @@ pub fn compute_unified_layout(
         apps_row_rects,
         apps_divider_y,
         apps_power_rects,
+        tray_list_area,
+        tray_total_rows,
+        tray_visible_rows,
         tray_item_rects,
         media_prev_rect,
         media_play_rect,
@@ -931,13 +995,15 @@ pub struct UnifiedRenderInput<'a> {
     pub month_offset: i32,
     pub apps_query: &'a str,
     pub apps_filtered: &'a [&'a StartAppEntry],
-    pub apps_selected: usize,
+    pub apps_selected: Option<usize>,
     pub apps_hover_power: Option<PowerAction>,
     pub apps_confirm_power: Option<PowerAction>,
     pub usage: &'a [ToolUsage],
     pub tray_items: &'a [TrayAppItem],
     pub tray_hover: Option<usize>,
+    pub tray_scroll: usize,
     pub media: &'a MediaState,
+    pub hover_media_btn: Option<MediaAction>,
 }
 
 pub struct UnifiedCenterSurface {
@@ -1015,11 +1081,14 @@ impl UnifiedCenterSurface {
                 if let Some(entry) = input.apps_filtered.get(abs_idx) {
                     if entry.kind == StartEntryKind::WindowsSetting {
                         app_icons.push(None);
-                    } else if let Some(existing) = self.bitmaps.get(&entry.lnk_path) {
-                        app_icons.push(Some(existing.clone()));
                     } else {
-                        let bmp = icon_cache.get_for_path(&entry.lnk_path);
-                        app_icons.push(self.upload_bitmap(&entry.lnk_path, &bmp));
+                        let icon_src = entry.icon_path.as_deref().unwrap_or(&entry.lnk_path);
+                        if let Some(existing) = self.bitmaps.get(icon_src) {
+                            app_icons.push(Some(existing.clone()));
+                        } else {
+                            let bmp = icon_cache.get_for_path(icon_src);
+                            app_icons.push(self.upload_bitmap(icon_src, &bmp));
+                        }
                     }
                 } else {
                     app_icons.push(None);
@@ -1032,15 +1101,29 @@ impl UnifiedCenterSurface {
             tray_icons.reserve(layout.tray_item_rects.len());
             for &(idx, _) in &layout.tray_item_rects {
                 if let Some(item) = input.tray_items.get(idx) {
-                    let key = format!("tray:{}", item.aumid.as_deref().unwrap_or(&item.exe_path));
+                    let key = if item.is_riceland {
+                        "__riceland_logo__".to_string()
+                    } else {
+                        format!(
+                            "tray:{}",
+                            item.aumid
+                                .as_deref()
+                                .unwrap_or(&item.exe_path)
+                                .to_lowercase()
+                        )
+                    };
                     if let Some(existing) = self.bitmaps.get(&key) {
                         tray_icons.push(Some(existing.clone()));
                     } else {
-                        let bmp = icon_cache.get_for_tray_app(
-                            &item.exe_path,
-                            item.aumid.as_deref(),
-                            item.icon_snapshot.as_deref(),
-                        );
+                        let bmp = if item.is_riceland {
+                            icon_cache.get_riceland_logo()
+                        } else {
+                            icon_cache.get_for_tray_app(
+                                &item.exe_path,
+                                item.aumid.as_deref(),
+                                item.icon_snapshot.as_deref(),
+                            )
+                        };
                         tray_icons.push(self.upload_bitmap(&key, &bmp));
                     }
                 } else {
@@ -2789,9 +2872,10 @@ impl UnifiedCenterSurface {
                 }
 
                 let grid_top = dow_top + 18.0;
-                let avail_grid_h = (calr.bottom - 10.0 - grid_top).max(108.0);
-                let row_step = (avail_grid_h / 6.0).clamp(18.5, 34.0);
-                let cell_h = (row_step - 2.0).clamp(16.0, 26.0);
+                let avail_grid_h = (calr.bottom - 10.0 - grid_top).max(72.0);
+                let row_step = (avail_grid_h / 6.0).clamp(14.0, 34.0);
+                let cell_h = (row_step - 2.0).clamp(13.0, 26.0);
+                let extra_v = ((avail_grid_h - row_step * 6.0) * 0.5).max(0.0);
 
                 for day in 1..=days_in_month {
                     let slot = start_wd + (day as usize - 1);
@@ -2801,7 +2885,7 @@ impl UnifiedCenterSurface {
                         break;
                     }
                     let x = cal_l + col as f32 * col_w;
-                    let y = grid_top + row as f32 * row_step;
+                    let y = grid_top + extra_v + row as f32 * row_step;
                     let pad_c = ((col_w - 26.0) * 0.5).clamp(3.0, 10.0);
                     let r = D2D_RECT_F {
                         left: x + pad_c,
@@ -2909,7 +2993,7 @@ impl UnifiedCenterSurface {
                     let Some(entry) = input.apps_filtered.get(abs_idx) else {
                         continue;
                     };
-                    let selected = abs_idx == input.apps_selected;
+                    let selected = input.apps_selected == Some(abs_idx);
                     if selected {
                         let rrr = D2D1_ROUNDED_RECT {
                             rect: row_r,
@@ -3131,7 +3215,11 @@ impl UnifiedCenterSurface {
                     let count = input.usage.len().min(3);
                     let col_gap = 10.0f32;
                     let col_w = ((ur_r - ul) - col_gap * (count as f32 - 1.0)) / count as f32;
-                    let top_y = ur.top + 32.0;
+                    let top_y = ur.top + 30.0;
+                    let rows_top = top_y + 18.0;
+                    let avail_rows_h = (ur.bottom - 10.0 - rows_top).max(46.0);
+                    let row_step = (avail_rows_h * 0.5).clamp(23.0, 34.0);
+                    let bar_off = (row_step - 8.0).clamp(14.0, 17.0);
                     for (idx, item) in input.usage.iter().take(count).enumerate() {
                         let x0 = ul + idx as f32 * (col_w + col_gap);
                         let x1 = x0 + col_w;
@@ -3159,14 +3247,14 @@ impl UnifiedCenterSurface {
                         .into_iter()
                         .enumerate()
                         {
-                            let ry = top_y + 20.0 + row_i as f32 * 34.0;
+                            let ry = rows_top + row_i as f32 * row_step;
                             if let Some(ref mb) = muted_b {
                                 let lw: Vec<u16> = lbl.encode_utf16().collect();
                                 let lr = D2D_RECT_F {
                                     left: x0,
                                     top: ry,
-                                    right: x0 + 36.0,
-                                    bottom: ry + 14.0,
+                                    right: x0 + 26.0,
+                                    bottom: ry + 13.0,
                                 };
                                 self.rt.DrawText(
                                     &lw,
@@ -3181,10 +3269,10 @@ impl UnifiedCenterSurface {
                                 let pw: Vec<u16> =
                                     format!("{}%", pct.round() as u32).encode_utf16().collect();
                                 let pr = D2D_RECT_F {
-                                    left: x0 + 30.0,
+                                    left: x0 + 24.0,
                                     top: ry,
                                     right: x1,
-                                    bottom: ry + 14.0,
+                                    bottom: ry + 13.0,
                                 };
                                 self.rt.DrawText(
                                     &pw,
@@ -3195,7 +3283,7 @@ impl UnifiedCenterSurface {
                                     DWRITE_MEASURING_MODE_NATURAL,
                                 );
                             }
-                            let by0 = ry + 17.0;
+                            let by0 = ry + bar_off;
                             let by1 = by0 + 5.0;
                             if let Some(ref sb) = surf_b {
                                 let bg_bar = D2D1_ROUNDED_RECT {
@@ -3248,7 +3336,7 @@ impl UnifiedCenterSurface {
                     let hr = D2D_RECT_F {
                         left: tl,
                         top: tr.top + 8.0,
-                        right: tr_r,
+                        right: tr_r - 32.0,
                         bottom: tr.top + 28.0,
                     };
                     self.rt.DrawText(
@@ -3259,6 +3347,27 @@ impl UnifiedCenterSurface {
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
                         DWRITE_MEASURING_MODE_NATURAL,
                     );
+                }
+                if !input.tray_items.is_empty() {
+                    if let Some(ref mb) = muted_b {
+                        let cw: Vec<u16> = format!("{}", input.tray_items.len())
+                            .encode_utf16()
+                            .collect();
+                        let cr_cnt = D2D_RECT_F {
+                            left: tr_r - 30.0,
+                            top: tr.top + 8.0,
+                            right: tr_r,
+                            bottom: tr.top + 28.0,
+                        };
+                        self.rt.DrawText(
+                            &cw,
+                            &d2d.popover_value_format,
+                            &cr_cnt,
+                            mb,
+                            D2D1_DRAW_TEXT_OPTIONS_NONE,
+                            DWRITE_MEASURING_MODE_NATURAL,
+                        );
+                    }
                 }
 
                 if layout.tray_item_rects.is_empty() {
@@ -3314,6 +3423,50 @@ impl UnifiedCenterSurface {
                             );
                         }
                     }
+                    if layout.tray_total_rows > layout.tray_visible_rows
+                        && layout.tray_visible_rows > 0
+                    {
+                        let sb_top = tr.top + 34.0;
+                        let sb_bot = tr.bottom - 10.0;
+                        let sb_h = (sb_bot - sb_top).max(20.0);
+                        let sb_x0 = tr_r - 4.0;
+                        let sb_x1 = tr_r;
+                        if let Some(ref sb) = surf_b {
+                            let track = D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F {
+                                    left: sb_x0,
+                                    top: sb_top,
+                                    right: sb_x1,
+                                    bottom: sb_bot,
+                                },
+                                radiusX: 2.0,
+                                radiusY: 2.0,
+                            };
+                            self.rt.FillRoundedRectangle(&track, sb);
+                        }
+                        let max_sc = layout
+                            .tray_total_rows
+                            .saturating_sub(layout.tray_visible_rows)
+                            .max(1);
+                        let eff_sc = input.tray_scroll.min(max_sc);
+                        let thumb_h = (sb_h
+                            * (layout.tray_visible_rows as f32 / layout.tray_total_rows as f32))
+                            .clamp(18.0, sb_h);
+                        let thumb_y = sb_top + (sb_h - thumb_h) * (eff_sc as f32 / max_sc as f32);
+                        if let Some(ref mb) = muted_b {
+                            let thumb = D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F {
+                                    left: sb_x0,
+                                    top: thumb_y,
+                                    right: sb_x1,
+                                    bottom: thumb_y + thumb_h,
+                                },
+                                radiusX: 2.0,
+                                radiusY: 2.0,
+                            };
+                            self.rt.FillRoundedRectangle(&thumb, mb);
+                        }
+                    }
                 }
             }
 
@@ -3333,13 +3486,7 @@ impl UnifiedCenterSurface {
                     bottom: art_top + art_sz,
                 };
                 if let Some(ref bmp) = media_cover_bmp {
-                    self.rt.DrawBitmap(
-                        bmp,
-                        Some(&art_r),
-                        1.0,
-                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                        None,
-                    );
+                    draw_rounded_bitmap(&self.rt, &d2d.factory, bmp, art_r, 6.0);
                 } else if let Some(ref sb) = surf_b {
                     let arr = D2D1_ROUNDED_RECT {
                         rect: art_r,
@@ -3429,37 +3576,57 @@ impl UnifiedCenterSurface {
                     }
                 }
 
-                for (r_opt, lbl) in [
-                    (layout.media_prev_rect, "◀"),
-                    (
-                        layout.media_play_rect,
-                        if input.media.is_playing {
-                            "❚❚"
-                        } else {
-                            "▶"
-                        },
-                    ),
-                    (layout.media_next_rect, "▶"),
+                for (r_opt, act) in [
+                    (layout.media_prev_rect, MediaAction::Prev),
+                    (layout.media_play_rect, MediaAction::PlayPause),
+                    (layout.media_next_rect, MediaAction::Next),
                 ] {
                     if let Some(br) = r_opt {
-                        if let Some(ref sb) = surf_b {
-                            let brr = D2D1_ROUNDED_RECT {
-                                rect: br,
-                                radiusX: 6.0,
-                                radiusY: 6.0,
-                            };
-                            self.rt.FillRoundedRectangle(&brr, sb);
+                        let is_hover = input.hover_media_btn == Some(act);
+                        let is_play = act == MediaAction::PlayPause;
+                        let brr = D2D1_ROUNDED_RECT {
+                            rect: br,
+                            radiusX: 6.0,
+                            radiusY: 6.0,
+                        };
+                        let fill = if is_play && input.media.is_playing {
+                            accent_soft_b.as_ref().or(surf_b.as_ref())
+                        } else if is_hover {
+                            hover_b.as_ref().or(surf_b.as_ref())
+                        } else {
+                            surf_b.as_ref()
+                        };
+                        if let Some(f) = fill {
+                            self.rt.FillRoundedRectangle(&brr, f);
+                        }
+                        if is_play && input.media.is_playing {
+                            if let Some(ref ab) = accent_b {
+                                self.rt.DrawRoundedRectangle(&brr, ab, 1.0, None);
+                            }
                         }
                         if let Some(ref tb) = text_b {
-                            let lw: Vec<u16> = lbl.encode_utf16().collect();
-                            self.rt.DrawText(
-                                &lw,
-                                &d2d.tray_footer_format,
-                                &br,
-                                tb,
-                                D2D1_DRAW_TEXT_OPTIONS_NONE,
-                                DWRITE_MEASURING_MODE_NATURAL,
-                            );
+                            let icon_b = if is_play && input.media.is_playing {
+                                accent_b.as_ref().unwrap_or(tb)
+                            } else {
+                                tb
+                            };
+                            let cx = (br.left + br.right) * 0.5;
+                            let cy = (br.top + br.bottom) * 0.5;
+                            match act {
+                                MediaAction::Prev => {
+                                    draw_prev_icon(&self.rt, &d2d.factory, cx, cy, icon_b);
+                                }
+                                MediaAction::PlayPause => {
+                                    if input.media.is_playing {
+                                        draw_pause_icon(&self.rt, cx, cy, icon_b);
+                                    } else {
+                                        draw_play_icon(&self.rt, &d2d.factory, cx, cy, icon_b);
+                                    }
+                                }
+                                MediaAction::Next => {
+                                    draw_next_icon(&self.rt, &d2d.factory, cx, cy, icon_b);
+                                }
+                            }
                         }
                     }
                 }
@@ -3467,5 +3634,150 @@ impl UnifiedCenterSurface {
 
             let _ = self.rt.EndDraw(None, None);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_tray_items(count: usize) -> Vec<TrayAppItem> {
+        (0..count)
+            .map(|i| TrayAppItem {
+                name: format!("App {i}"),
+                exe_path: format!("C:\\App{i}.exe"),
+                aumid: None,
+                icon_snapshot: None,
+                pids: vec![1000 + i as u32],
+                is_riceland: i == 0,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn tray_scrolls_and_reaches_all_items() {
+        let cfg = Config::default();
+        let layout_cfg = ControlCenterLayoutConfig {
+            mode: PanelLayoutMode::Grid2x2,
+            enabled_blocks: vec![
+                PanelBlock::Apps,
+                PanelBlock::Usage,
+                PanelBlock::Tray,
+                PanelBlock::Notifications,
+            ],
+            stack_order: vec![
+                PanelBlock::Apps,
+                PanelBlock::Usage,
+                PanelBlock::Tray,
+                PanelBlock::Notifications,
+            ],
+            grid_left: vec![PanelBlock::Apps],
+            grid_right: vec![
+                PanelBlock::Usage,
+                PanelBlock::Tray,
+                PanelBlock::Notifications,
+            ],
+            grid_third: vec![],
+        };
+        let items = sample_tray_items(24);
+        let br = BrightnessState::default();
+        let bt = BluetoothListState::default();
+        let wifi = WifiListState::default();
+
+        let top = compute_unified_layout(
+            &cfg,
+            &layout_cfg,
+            &[],
+            &br,
+            &bt,
+            &wifi,
+            ControlsSubView::Main,
+            0,
+            &[],
+            0,
+            false,
+            0,
+            &items,
+            0,
+            1280.0,
+            720.0,
+        );
+        assert!(top.tray_total_rows > top.tray_visible_rows);
+        assert_eq!(top.tray_item_rects.first().map(|(i, _)| *i), Some(0));
+
+        let max_scroll = top.tray_total_rows.saturating_sub(top.tray_visible_rows);
+        let bottom = compute_unified_layout(
+            &cfg,
+            &layout_cfg,
+            &[],
+            &br,
+            &bt,
+            &wifi,
+            ControlsSubView::Main,
+            0,
+            &[],
+            0,
+            false,
+            0,
+            &items,
+            max_scroll,
+            1280.0,
+            720.0,
+        );
+        assert!(bottom.tray_item_rects.iter().any(|(i, _)| *i == 23));
+    }
+
+    #[test]
+    fn three_column_layout_clamps_to_small_displays_and_keeps_media_padding() {
+        let cfg = Config::default();
+        let layout_cfg = ControlCenterLayoutConfig {
+            mode: PanelLayoutMode::Grid2x2,
+            enabled_blocks: vec![
+                PanelBlock::Apps,
+                PanelBlock::Controls,
+                PanelBlock::Media,
+                PanelBlock::Tray,
+                PanelBlock::Notifications,
+                PanelBlock::Calendar,
+                PanelBlock::Usage,
+            ],
+            stack_order: vec![],
+            grid_left: vec![PanelBlock::Apps],
+            grid_right: vec![PanelBlock::Controls, PanelBlock::Media],
+            grid_third: vec![
+                PanelBlock::Usage,
+                PanelBlock::Tray,
+                PanelBlock::Notifications,
+                PanelBlock::Calendar,
+            ],
+        };
+        let br = BrightnessState::default();
+        let bt = BluetoothListState::default();
+        let wifi = WifiListState::default();
+
+        let layout = compute_unified_layout(
+            &cfg,
+            &layout_cfg,
+            &[],
+            &br,
+            &bt,
+            &wifi,
+            ControlsSubView::Main,
+            0,
+            &[],
+            0,
+            false,
+            0,
+            &[],
+            0,
+            820.0,
+            520.0,
+        );
+        assert!(layout.width_dip <= 820.0);
+        assert!(layout.height_dip <= 520.0);
+        let mr = layout.media_rect.expect("media rect");
+        let sr = layout.media_seek_rect.expect("media seek rect");
+        assert!(sr.top >= mr.top + 36.0);
+        assert!(sr.bottom < layout.media_play_rect.expect("play rect").top);
     }
 }

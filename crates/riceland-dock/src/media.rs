@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows::Media::Control::{
@@ -77,7 +77,9 @@ impl MediaState {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+static MEDIA_SHARED: OnceLock<Arc<Mutex<MediaState>>> = OnceLock::new();
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaAction {
     Prev,
     PlayPause,
@@ -85,6 +87,7 @@ pub enum MediaAction {
 }
 
 pub fn start_media_poller(shared: Arc<Mutex<MediaState>>) {
+    let _ = MEDIA_SHARED.set(shared.clone());
     std::thread::spawn(move || {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -369,7 +372,32 @@ fn decode_image_bytes_wic(bytes: &[u8]) -> Option<IconBitmap> {
     }
 }
 
+fn refresh_shared_media_once(shared: &Arc<Mutex<MediaState>>) {
+    let mut cached_key = shared
+        .lock()
+        .map(|g| g.cover_key.clone())
+        .unwrap_or_default();
+    let mut cached_art = shared.lock().ok().and_then(|g| g.cover_art.clone());
+    let next = poll_media_once(&mut cached_key, &mut cached_art).unwrap_or_default();
+    if let Ok(mut guard) = shared.lock() {
+        *guard = next;
+    }
+    post_to_controller(WM_APP_WIDGETS_UPDATED);
+}
+
 pub fn trigger_media_action(action: MediaAction) {
+    if action == MediaAction::PlayPause {
+        if let Some(shared) = MEDIA_SHARED.get() {
+            if let Ok(mut guard) = shared.lock() {
+                if guard.active {
+                    guard.position_secs = guard.estimated_position_secs();
+                    guard.is_playing = !guard.is_playing;
+                    guard.polled_at = Some(Instant::now());
+                }
+            }
+            post_to_controller(WM_APP_WIDGETS_UPDATED);
+        }
+    }
     std::thread::spawn(move || {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -383,15 +411,28 @@ pub fn trigger_media_action(action: MediaAction) {
             };
             send_media_key(vk);
         }
+        std::thread::sleep(Duration::from_millis(160));
+        if let Some(shared) = MEDIA_SHARED.get() {
+            refresh_shared_media_once(shared);
+            std::thread::sleep(Duration::from_millis(420));
+            refresh_shared_media_once(shared);
+        } else {
+            post_to_controller(WM_APP_WIDGETS_UPDATED);
+        }
         unsafe {
             CoUninitialize();
         }
-        std::thread::sleep(Duration::from_millis(180));
-        post_to_controller(WM_APP_WIDGETS_UPDATED);
     });
 }
 
 pub fn seek_media_to(position_secs: f64) {
+    if let Some(shared) = MEDIA_SHARED.get() {
+        if let Ok(mut guard) = shared.lock() {
+            guard.position_secs = position_secs.clamp(0.0, guard.duration_secs.max(0.0));
+            guard.polled_at = Some(Instant::now());
+        }
+        post_to_controller(WM_APP_WIDGETS_UPDATED);
+    }
     std::thread::spawn(move || {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -412,11 +453,15 @@ pub fn seek_media_to(position_secs: f64) {
                 }
             }
         }
+        std::thread::sleep(Duration::from_millis(140));
+        if let Some(shared) = MEDIA_SHARED.get() {
+            refresh_shared_media_once(shared);
+        } else {
+            post_to_controller(WM_APP_WIDGETS_UPDATED);
+        }
         unsafe {
             CoUninitialize();
         }
-        std::thread::sleep(Duration::from_millis(120));
-        post_to_controller(WM_APP_WIDGETS_UPDATED);
     });
 }
 

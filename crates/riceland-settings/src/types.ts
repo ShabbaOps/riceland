@@ -92,6 +92,7 @@ export interface RicelandConfig {
   layout: {
     fullscreen_work_area: boolean;
     hover_expand: boolean;
+    animations?: boolean;
     hover_threshold: number;
     collapsed_width: number;
     collapsed_height: number;
