@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 
-use chrono::Local;
-use riceland_core::{ColorRgba, Config, DockModule, MenuButtonIcon};
+use chrono::{Local, Timelike};
+use riceland_core::{fit_icon, ColorRgba, Config, StudioItem};
 use windows::core::{w, Interface};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HWND, RECT};
@@ -16,11 +16,11 @@ use windows::Win32::Graphics::Direct2D::{
     ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
     D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES, D2D1_BITMAP_PROPERTIES1,
-    D2D1_CAP_STYLE_ROUND, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
-    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS,
-    D2D1_LINE_JOIN_ROUND, D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES,
-    D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
+    D2D1_CAP_STYLE_ROUND, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_NONE,
+    D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
+    D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS, D2D1_LINE_JOIN_ROUND,
+    D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+    D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
 };
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1,
@@ -37,6 +37,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_MEDIUM,
     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -53,10 +54,10 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn, HRGN};
 use windows::Win32::UI::Controls::MARGINS;
 
+use crate::dock_icons::draw_dock_icon;
+use crate::glyphs::draw_glyph;
 use crate::icons::{IconBitmap, IconCache};
 use crate::media::MediaState;
-use crate::tray_apps::TrayAppItem;
-use crate::usage::ToolUsage;
 use crate::visualizer::CachedLayeredDib;
 use crate::windows_tracker::DockItem;
 
@@ -158,9 +159,24 @@ pub struct D2DContext {
     pub popover_value_format: IDWriteTextFormat,
     pub popover_sub_format: IDWriteTextFormat,
     pub tray_footer_format: IDWriteTextFormat,
+    pub tile_text_format: IDWriteTextFormat,
+    pub tile_time_format: IDWriteTextFormat,
+    pub tile_label_format: IDWriteTextFormat,
+    pub app_label_format: IDWriteTextFormat,
 }
 
 impl D2DContext {
+    pub fn line_width(&self, text: &[u16], format: &IDWriteTextFormat) -> f32 {
+        unsafe {
+            let Ok(line) = self.dwrite.CreateTextLayout(text, format, 4000.0, 100.0) else {
+                return 0.0;
+            };
+            let mut size = windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS::default();
+            let _ = line.GetMetrics(&mut size);
+            size.widthIncludingTrailingWhitespace
+        }
+    }
+
     pub fn has_gpu_dcomp(&self) -> bool {
         self.gpu.is_some()
     }
@@ -247,6 +263,39 @@ impl D2DContext {
                 DWRITE_TEXT_ALIGNMENT_CENTER,
             )?;
 
+            let tile_text_format = make_fmt(
+                10.0,
+                DWRITE_FONT_WEIGHT_MEDIUM,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?;
+            let tile_time_format = make_fmt(
+                26.0,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            )?;
+
+            let tile_label_format = make_fmt(
+                11.0,
+                DWRITE_FONT_WEIGHT_MEDIUM,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?;
+            let app_label_format = make_fmt(
+                11.0,
+                DWRITE_FONT_WEIGHT_MEDIUM,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            )?;
+            for format in [&tile_text_format, &tile_label_format, &app_label_format] {
+                let _ = format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                if let Ok(sign) = dwrite.CreateEllipsisTrimmingSign(format) {
+                    let trimming = DWRITE_TRIMMING {
+                        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                        delimiter: 0,
+                        delimiterCount: 0,
+                    };
+                    let _ = format.SetTrimming(&trimming, &sign);
+                }
+            }
+
             Ok(Self {
                 factory,
                 gpu,
@@ -258,6 +307,10 @@ impl D2DContext {
                 popover_value_format,
                 popover_sub_format,
                 tray_footer_format,
+                tile_text_format,
+                tile_time_format,
+                tile_label_format,
+                app_label_format,
             })
         }
     }
@@ -280,359 +333,283 @@ pub struct InlineMediaRects {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HoverWidget {
     None,
-    Start,
-    CustomMenu(usize),
+    Icon(usize),
     MediaPrev,
     MediaPlayPause,
     MediaNext,
     MediaPill,
-    Usage,
-    Tray,
     Clock,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActivePanel {
     None,
-    Start,
-    CustomMenu(usize),
+    Icon(usize),
     Media,
-    Usage,
-    Tray,
     UnifiedCenter,
+}
+
+#[derive(Debug, Clone)]
+pub struct IconSlot {
+    pub id: String,
+    pub glyph: String,
+    pub rect: D2D_RECT_F,
 }
 
 #[derive(Debug, Clone)]
 pub struct DockLayoutMetrics {
     pub width_dip: f32,
     pub height_dip: f32,
-    pub start_rect: Option<D2D_RECT_F>,
-    pub custom_menu_rects: Vec<(String, MenuButtonIcon, D2D_RECT_F)>,
+    pub icons: Vec<IconSlot>,
     pub media: Option<InlineMediaRects>,
     pub dividers_x: Vec<f32>,
     pub slots: Vec<ItemSlot>,
-    pub usage_rect: Option<D2D_RECT_F>,
-    pub tray_rect: Option<D2D_RECT_F>,
     pub clock_rect: Option<D2D_RECT_F>,
+    pub sizes: DockSizes,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct DockSizes {
+    pub icon: f32,
+    pub margin: f32,
+    pub cell: f32,
+    pub pad: f32,
+    pub gap: f32,
+    pub radius: f32,
+    pub text_scale: f32,
+}
+
+const GLYPH_INK: f32 = 0.68;
+
+pub fn dock_sizes(config: &Config) -> DockSizes {
+    let h = config.layout.height.max(36) as f32;
+    let icon = config.layout.icon_size.clamp(18.0, h - 10.0);
+    let margin = (icon * 0.12)
+        .round()
+        .clamp(3.0, 5.0)
+        .min((h - icon) * 0.5 - 3.0);
+    let cell = icon + margin * 2.0;
+    let pad = (h - cell) * 0.5;
+    DockSizes {
+        icon,
+        margin,
+        cell,
+        pad,
+        gap: (pad.min(config.layout.icon_spacing).clamp(2.0, 8.0) + config.layout.spread)
+            .clamp(2.0, 56.0),
+        radius: (config.layout.corner_radius.min(h * 0.5) - pad).clamp(5.0, cell * 0.5),
+        text_scale: (icon / 26.0).clamp(0.8, 1.25),
+    }
 }
 
 pub fn compute_dock_layout(
     config: &Config,
     items: &[DockItem],
     media: &MediaState,
-    usage: &[ToolUsage],
     max_width_dip: f32,
 ) -> DockLayoutMetrics {
+    let sizes = dock_sizes(config);
+    let wide = lay_out_dock(config, items, media, max_width_dip, sizes);
+    let snug = pull_in(sizes, config);
+    if wide.0 <= max_width_dip || sizes.gap <= snug.gap {
+        return wide.1;
+    }
+    let least = lay_out_dock(config, items, media, max_width_dip, snug);
+    let room = ((max_width_dip - least.0) / (wide.0 - least.0).max(1.0)).clamp(0.0, 1.0);
+    let gap = snug.gap + (sizes.gap - snug.gap) * room;
+    lay_out_dock(
+        config,
+        items,
+        media,
+        max_width_dip,
+        DockSizes { gap, ..sizes },
+    )
+    .1
+}
+
+fn pull_in(sizes: DockSizes, config: &Config) -> DockSizes {
+    DockSizes {
+        gap: sizes.pad.min(config.layout.icon_spacing).clamp(2.0, 8.0),
+        ..sizes
+    }
+}
+
+fn lay_out_dock(
+    config: &Config,
+    items: &[DockItem],
+    media: &MediaState,
+    max_width_dip: f32,
+    sizes: DockSizes,
+) -> (f32, DockLayoutMetrics) {
     let h = (config.layout.height.max(36)) as f32;
-    let icon_sz = config.layout.icon_size.clamp(18.0, h - 10.0);
-    let scale_ratio = (icon_sz / 26.0).clamp(0.7, 1.4);
+    let DockSizes { cell, pad, gap, .. } = sizes;
+    let media_btn_w = 24.0 * sizes.text_scale;
+    let media_inset = 6.0 * sizes.text_scale;
+    let media_w = media_btn_w * 3.0 + media_inset * 2.0;
+    let clock_ink = if Local::now().hour12().1 >= 10 {
+        52.0
+    } else {
+        45.0
+    };
+    let clock_w = clock_ink * sizes.text_scale + (sizes.margin + 3.0) * 2.0;
+    let div_gap = gap * 2.0 + 1.0;
+    let (cell_top, cell_bottom) = (pad, h - pad);
 
-    let slot_pad = (icon_sz * 0.28).clamp(5.0, 9.0);
-    let slot_w = icon_sz + slot_pad;
-    let spacing = (config.layout.icon_spacing * 0.65 * scale_ratio).clamp(2.0, 8.0);
-    let pad_x = (config.layout.padding_x.max(8.0) - 2.0).max(8.0);
+    let indices = |pinned: bool| -> Vec<usize> {
+        items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, it)| (it.is_pinned == pinned).then_some(i))
+            .collect()
+    };
+    let pinned = indices(true);
+    let open = indices(false);
 
-    let start_w = (26.0 * scale_ratio).clamp(22.0, 32.0);
-    let media_btn_w = (24.0 * scale_ratio).clamp(20.0, 28.0);
-    let media_w = media_btn_w * 3.0 + 12.0;
-    let usage_w = (25.0 * scale_ratio).clamp(22.0, 30.0);
-    let tray_w = (24.0 * scale_ratio).clamp(20.0, 28.0);
-    let clock_w = 60.0f32;
-    let div_gap = (9.0 * scale_ratio).clamp(7.0, 12.0);
-    let tight_gap = 4.0f32;
-
-    let pinned_indices: Vec<usize> = items
-        .iter()
-        .enumerate()
-        .filter_map(|(i, it)| it.is_pinned.then_some(i))
-        .collect();
-    let open_indices: Vec<usize> = items
-        .iter()
-        .enumerate()
-        .filter_map(|(i, it)| (!it.is_pinned).then_some(i))
-        .collect();
-
-    let order = config.layout.normalized_module_order();
-    let mut active_modules: Vec<DockModule> = Vec::with_capacity(order.len());
-    for m in order {
-        let visible = match m {
-            DockModule::Start => config.layout.show_start,
-            DockModule::Media => config.layout.show_media && media.active && max_width_dip >= 380.0,
-            DockModule::PinnedApps => !pinned_indices.is_empty(),
-            DockModule::OpenApps => config.layout.show_open_apps && !open_indices.is_empty(),
-            DockModule::Usage => config.layout.show_usage && !usage.is_empty(),
-            DockModule::Tray => config.layout.show_tray_button,
-            DockModule::Clock => config.layout.show_clock,
+    let studio = config.studio();
+    let mut entries: Vec<&StudioItem> = Vec::with_capacity(studio.items.len());
+    for entry in &studio.items {
+        let visible = match entry {
+            StudioItem::Icon { .. } | StudioItem::Clock { .. } => true,
+            StudioItem::Media { .. } => media.active && max_width_dip >= 380.0,
+            StudioItem::Pins { .. } => !pinned.is_empty(),
+            StudioItem::Windows { .. } => !open.is_empty(),
+            StudioItem::Divider { .. } => entries
+                .last()
+                .is_some_and(|e| !matches!(e, StudioItem::Divider { .. })),
         };
         if visible {
-            active_modules.push(m);
+            entries.push(entry);
         }
     }
+    while matches!(entries.last(), Some(StudioItem::Divider { .. })) {
+        entries.pop();
+    }
 
-    let needs_divider = |a: DockModule, b: DockModule| -> bool {
-        let grp = |m: DockModule| -> u8 {
-            match m {
-                DockModule::Start | DockModule::Media => 0,
-                DockModule::PinnedApps => 1,
-                DockModule::OpenApps => {
-                    if config.layout.show_pinned_divider {
-                        2
-                    } else {
-                        1
-                    }
-                }
-                DockModule::Usage | DockModule::Tray | DockModule::Clock => 3,
-            }
-        };
-        grp(a) != grp(b)
+    let is_divider = |e: &StudioItem| matches!(e, StudioItem::Divider { .. });
+    let gap_before = |pos: usize| -> f32 {
+        if pos == 0 || is_divider(entries[pos]) || is_divider(entries[pos - 1]) {
+            0.0
+        } else {
+            gap
+        }
     };
-    let is_seamless_app_join = |a: DockModule, b: DockModule| -> bool {
-        !config.layout.show_pinned_divider
-            && matches!(
-                (a, b),
-                (DockModule::PinnedApps, DockModule::OpenApps)
-                    | (DockModule::OpenApps, DockModule::PinnedApps)
-            )
-    };
-
-    let mut fixed_w = pad_x * 2.0;
-    let custom_count = config.dock_menus.len();
-    let has_start_mod = active_modules.contains(&DockModule::Start);
-    if custom_count > 0 {
-        fixed_w +=
-            custom_count as f32 * start_w + custom_count.saturating_sub(1) as f32 * tight_gap;
-        if has_start_mod {
-            fixed_w += tight_gap;
-        } else if !active_modules.is_empty() {
-            fixed_w += div_gap;
+    let ends = pad + (gap - pull_in(sizes, config).gap).max(0.0);
+    let mut fixed_w = ends * 2.0;
+    let mut apps_w = 0.0f32;
+    for (pos, entry) in entries.iter().enumerate() {
+        fixed_w += gap_before(pos);
+        let run = |count: usize| count as f32 * cell + count.saturating_sub(1) as f32 * gap;
+        match entry {
+            StudioItem::Icon { .. } => fixed_w += cell,
+            StudioItem::Media { .. } => fixed_w += media_w,
+            StudioItem::Clock { .. } => fixed_w += clock_w,
+            StudioItem::Divider { .. } => fixed_w += div_gap,
+            StudioItem::Pins { .. } => apps_w += run(pinned.len()),
+            StudioItem::Windows { .. } => apps_w += run(open.len()),
         }
     }
-    let mut natural_apps_w = 0.0f32;
-    for (pos, &m) in active_modules.iter().enumerate() {
-        if pos > 0 {
-            let prev = active_modules[pos - 1];
-            if is_seamless_app_join(prev, m) {
-                natural_apps_w += spacing;
-            } else {
-                fixed_w += if needs_divider(prev, m) {
-                    div_gap
-                } else {
-                    tight_gap
-                };
-            }
-        }
-        match m {
-            DockModule::Start => fixed_w += start_w,
-            DockModule::Media => fixed_w += media_w,
-            DockModule::Usage => fixed_w += usage_w,
-            DockModule::Tray => fixed_w += tray_w,
-            DockModule::Clock => fixed_w += clock_w,
-            DockModule::PinnedApps => {
-                let c = pinned_indices.len();
-                natural_apps_w += c as f32 * slot_w + c.saturating_sub(1) as f32 * spacing;
-            }
-            DockModule::OpenApps => {
-                let c = open_indices.len();
-                natural_apps_w += c as f32 * slot_w + c.saturating_sub(1) as f32 * spacing;
-            }
-        }
-    }
-
-    let available_for_apps = (max_width_dip - fixed_w).max(80.0);
-    let shrink = if natural_apps_w > available_for_apps && natural_apps_w > 0.0 {
-        (available_for_apps / natural_apps_w).clamp(0.58, 1.0)
+    let available = (max_width_dip - fixed_w).max(80.0);
+    let shrink = if apps_w > available && apps_w > 0.0 {
+        (available / apps_w).clamp(0.58, 1.0)
     } else {
         1.0
     };
-    let eff_slot_w = slot_w * shrink;
-    let eff_spacing = spacing * shrink;
+    let eff_slot_w = cell * shrink;
+    let eff_spacing = gap * shrink;
 
-    let mut x = pad_x;
-    let mut start_rect = None;
-    let mut custom_menu_rects: Vec<(String, MenuButtonIcon, D2D_RECT_F)> =
-        Vec::with_capacity(config.dock_menus.len());
+    let natural = fixed_w + apps_w * shrink;
+    let mut x = ends + ((h - natural) * 0.5).max(0.0);
+    let mut icons: Vec<IconSlot> = Vec::new();
     let mut media_rects = None;
-    let mut usage_rect = None;
-    let mut tray_rect = None;
     let mut clock_rect = None;
     let mut dividers_x: Vec<f32> = Vec::new();
     let mut slots: Vec<ItemSlot> = Vec::with_capacity(items.len());
 
-    if !has_start_mod && !config.dock_menus.is_empty() {
-        for (idx, btn) in config.dock_menus.iter().enumerate() {
-            if idx > 0 {
-                x += tight_gap;
-            }
-            custom_menu_rects.push((
-                btn.id.clone(),
-                btn.icon,
-                D2D_RECT_F {
-                    left: x,
-                    top: 7.0,
-                    right: x + start_w,
-                    bottom: h - 7.0,
-                },
-            ));
-            x += start_w;
-        }
-        if !active_modules.is_empty() {
-            dividers_x.push(x + div_gap * 0.5);
-            x += div_gap;
-        }
-    }
-
-    for (pos, &m) in active_modules.iter().enumerate() {
-        if pos > 0 {
-            let prev = active_modules[pos - 1];
-            if is_seamless_app_join(prev, m) {
-                x += eff_spacing;
-            } else if needs_divider(prev, m) {
-                dividers_x.push(x + div_gap * 0.5);
-                x += div_gap;
-            } else {
-                x += tight_gap;
-            }
-        }
-        match m {
-            DockModule::Start => {
-                start_rect = Some(D2D_RECT_F {
-                    left: x,
-                    top: 7.0,
-                    right: x + start_w,
-                    bottom: h - 7.0,
+    for (pos, entry) in entries.iter().enumerate() {
+        x += gap_before(pos);
+        match entry {
+            StudioItem::Icon { id, glyph } => {
+                icons.push(IconSlot {
+                    id: id.clone(),
+                    glyph: glyph.clone(),
+                    rect: D2D_RECT_F {
+                        left: x,
+                        top: cell_top,
+                        right: x + cell,
+                        bottom: cell_bottom,
+                    },
                 });
-                x += start_w;
-                for btn in &config.dock_menus {
-                    x += tight_gap;
-                    custom_menu_rects.push((
-                        btn.id.clone(),
-                        btn.icon,
-                        D2D_RECT_F {
-                            left: x,
-                            top: 7.0,
-                            right: x + start_w,
-                            bottom: h - 7.0,
-                        },
-                    ));
-                    x += start_w;
-                }
+                x += cell;
             }
-            DockModule::Media => {
-                let top = 7.0;
-                let bottom = h - 7.0;
-                let container = D2D_RECT_F {
-                    left: x,
-                    top,
-                    right: x + media_w,
-                    bottom,
+            StudioItem::Media { .. } => {
+                let button = |i: usize| D2D_RECT_F {
+                    left: x + media_inset + media_btn_w * i as f32,
+                    top: cell_top,
+                    right: x + media_inset + media_btn_w * (i + 1) as f32,
+                    bottom: cell_bottom,
                 };
-                let bx = x + 6.0;
-                let prev = D2D_RECT_F {
-                    left: bx,
-                    top,
-                    right: bx + media_btn_w,
-                    bottom,
-                };
-                let play_pause = D2D_RECT_F {
-                    left: prev.right,
-                    top,
-                    right: prev.right + media_btn_w,
-                    bottom,
-                };
-                let next = D2D_RECT_F {
-                    left: play_pause.right,
-                    top,
-                    right: play_pause.right + media_btn_w,
-                    bottom,
-                };
-                x = container.right;
                 media_rects = Some(InlineMediaRects {
-                    container,
-                    prev,
-                    play_pause,
-                    next,
+                    container: D2D_RECT_F {
+                        left: x,
+                        top: cell_top,
+                        right: x + media_w,
+                        bottom: cell_bottom,
+                    },
+                    prev: button(0),
+                    play_pause: button(1),
+                    next: button(2),
                 });
+                x += media_w;
             }
-            DockModule::PinnedApps => {
-                for (i, &orig_idx) in pinned_indices.iter().enumerate() {
+            StudioItem::Pins { .. } | StudioItem::Windows { .. } => {
+                let group = if matches!(entry, StudioItem::Pins { .. }) {
+                    &pinned
+                } else {
+                    &open
+                };
+                for (i, &index) in group.iter().enumerate() {
                     if i > 0 {
                         x += eff_spacing;
                     }
-                    let rect = D2D_RECT_F {
-                        left: x,
-                        top: 4.0,
-                        right: x + eff_slot_w,
-                        bottom: h - 4.0,
-                    };
                     slots.push(ItemSlot {
-                        index: orig_idx,
-                        rect,
+                        index,
+                        rect: D2D_RECT_F {
+                            left: x,
+                            top: (h - eff_slot_w) * 0.5,
+                            right: x + eff_slot_w,
+                            bottom: (h + eff_slot_w) * 0.5,
+                        },
                     });
                     x += eff_slot_w;
                 }
             }
-            DockModule::OpenApps => {
-                for (i, &orig_idx) in open_indices.iter().enumerate() {
-                    if i > 0 {
-                        x += eff_spacing;
-                    }
-                    let rect = D2D_RECT_F {
-                        left: x,
-                        top: 4.0,
-                        right: x + eff_slot_w,
-                        bottom: h - 4.0,
-                    };
-                    slots.push(ItemSlot {
-                        index: orig_idx,
-                        rect,
-                    });
-                    x += eff_slot_w;
-                }
-            }
-            DockModule::Usage => {
-                usage_rect = Some(D2D_RECT_F {
-                    left: x,
-                    top: 7.0,
-                    right: x + usage_w,
-                    bottom: h - 7.0,
-                });
-                x += usage_w;
-            }
-            DockModule::Tray => {
-                tray_rect = Some(D2D_RECT_F {
-                    left: x,
-                    top: 7.0,
-                    right: x + tray_w,
-                    bottom: h - 7.0,
-                });
-                x += tray_w;
-            }
-            DockModule::Clock => {
+            StudioItem::Clock { .. } => {
                 clock_rect = Some(D2D_RECT_F {
                     left: x,
-                    top: 6.0,
+                    top: cell_top,
                     right: x + clock_w,
-                    bottom: h - 6.0,
+                    bottom: cell_bottom,
                 });
                 x += clock_w;
             }
+            StudioItem::Divider { .. } => {
+                dividers_x.push(x + div_gap * 0.5);
+                x += div_gap;
+            }
         }
     }
 
-    let width_dip = (x + pad_x).min(max_width_dip).max(h);
-
-    DockLayoutMetrics {
-        width_dip,
+    let metrics = DockLayoutMetrics {
+        width_dip: natural.min(max_width_dip).max(h),
         height_dip: h,
-        start_rect,
-        custom_menu_rects,
+        icons,
         media: media_rects,
         dividers_x,
         slots,
-        usage_rect,
-        tray_rect,
         clock_rect,
-    }
+        sizes,
+    };
+    (fixed_w + apps_w, metrics)
 }
 
 pub(crate) fn create_software_rt(
@@ -847,13 +824,11 @@ impl DockSurface {
                 DockBackend::Gpu(g) => &g.dc,
                 DockBackend::Software(s) => &s.rt,
             };
-            let a = rt
-                .CreateSolidColorBrush(&white, None)
-                .map_err(|e| format!("CreateSolidColorBrush failed: {e}"))?;
-            let b = rt
-                .CreateSolidColorBrush(&white, None)
-                .map_err(|e| format!("CreateSolidColorBrush failed: {e}"))?;
-            (a, b)
+            let brush = || {
+                rt.CreateSolidColorBrush(&white, None)
+                    .map_err(|e| format!("CreateSolidColorBrush failed: {e}"))
+            };
+            (brush()?, brush()?)
         };
         Ok(Self {
             backend,
@@ -899,6 +874,15 @@ impl DockSurface {
         if let Some(existing) = self.bitmaps.get(key) {
             return Some(existing.clone());
         }
+        let trimmed = if key.starts_with("cover:") {
+            None
+        } else {
+            fit_icon(&bmp.bgra, bmp.width, bmp.height)
+        };
+        let (width, height, pixels) = match &trimmed {
+            Some((side, pixels)) => (*side, *side, pixels),
+            None => (bmp.width, bmp.height, &bmp.bgra),
+        };
         unsafe {
             let props = D2D1_BITMAP_PROPERTIES {
                 pixelFormat: D2D1_PIXEL_FORMAT {
@@ -914,12 +898,9 @@ impl DockSurface {
             };
             let created = rt
                 .CreateBitmap(
-                    D2D_SIZE_U {
-                        width: bmp.width,
-                        height: bmp.height,
-                    },
-                    Some(bmp.bgra.as_ptr() as *const c_void),
-                    bmp.width * 4,
+                    D2D_SIZE_U { width, height },
+                    Some(pixels.as_ptr() as *const c_void),
+                    width * 4,
                     &props,
                 )
                 .ok()?;
@@ -1164,49 +1145,59 @@ impl DockSurface {
                     );
                 }
 
-                if let Some(sr) = layout.start_rect {
-                    let is_on = active_panel == ActivePanel::Start;
-                    if hover_widget == HoverWidget::Start || is_on {
+                let sizes = layout.sizes;
+                let mut plain = Matrix3x2::default();
+                rt.GetTransform(&mut plain);
+                let grown = |cx: f32, cy: f32, by: f32| {
+                    Matrix3x2 {
+                        M11: by,
+                        M12: 0.0,
+                        M21: 0.0,
+                        M22: by,
+                        M31: cx * (1.0 - by),
+                        M32: cy * (1.0 - by),
+                    } * plain
+                };
+                let glyph_ink = sizes.icon * GLYPH_INK;
+                for (idx, icon) in layout.icons.iter().enumerate() {
+                    let is_on = active_panel == ActivePanel::Icon(idx);
+                    if hover_widget == HoverWidget::Icon(idx) || is_on {
                         self.brush_a.SetColor(&to_d2d(hover_col));
                         let bg = D2D1_ROUNDED_RECT {
-                            rect: sr,
-                            radiusX: 7.0,
-                            radiusY: 7.0,
+                            rect: icon.rect,
+                            radiusX: sizes.radius,
+                            radiusY: sizes.radius,
                         };
                         rt.FillRoundedRectangle(&bg, &self.brush_a);
                     }
-                    let cx = (sr.left + sr.right) * 0.5;
-                    let cy = (sr.top + sr.bottom) * 0.5;
-                    self.brush_a
-                        .SetColor(&to_d2d(if is_on { accent_col } else { text_col }));
-                    draw_start_icon(rt, cx, cy, &self.brush_a);
-                }
-
-                for (cidx, (_, icon, cr)) in layout.custom_menu_rects.iter().enumerate() {
-                    let is_on = active_panel == ActivePanel::CustomMenu(cidx);
-                    if hover_widget == HoverWidget::CustomMenu(cidx) || is_on {
-                        self.brush_a.SetColor(&to_d2d(hover_col));
-                        let bg = D2D1_ROUNDED_RECT {
-                            rect: *cr,
-                            radiusX: 7.0,
-                            radiusY: 7.0,
-                        };
-                        rt.FillRoundedRectangle(&bg, &self.brush_a);
-                    }
-                    let cx = (cr.left + cr.right) * 0.5;
-                    let cy = (cr.top + cr.bottom) * 0.5;
+                    let cx = (icon.rect.left + icon.rect.right) * 0.5;
+                    let cy = (icon.rect.top + icon.rect.bottom) * 0.5;
                     self.brush_a
                         .SetColor(&to_d2d(if is_on { accent_col } else { text_col }));
                     self.brush_b.SetColor(&to_d2d(accent_col));
-                    draw_menu_button_icon(
+                    rt.SetTransform(&grown(cx, cy, glyph_ink / 11.0));
+                    let drawn = draw_dock_icon(
                         rt,
-                        *icon,
+                        &icon.glyph,
                         cx,
                         cy,
                         &d2d.round_stroke,
                         &self.brush_a,
                         &self.brush_b,
                     );
+                    rt.SetTransform(&plain);
+                    if !drawn {
+                        draw_glyph(
+                            rt,
+                            &d2d.factory,
+                            &d2d.round_stroke,
+                            &icon.glyph,
+                            cx,
+                            cy,
+                            glyph_ink * 1.2,
+                            &self.brush_a,
+                        );
+                    }
                 }
 
                 if let Some(ref m) = layout.media {
@@ -1220,12 +1211,18 @@ impl DockSurface {
                     );
                     let pill_rr = D2D1_ROUNDED_RECT {
                         rect: m.container,
-                        radiusX: 7.0,
-                        radiusY: 7.0,
+                        radiusX: sizes.radius,
+                        radiusY: sizes.radius,
                     };
 
                     if let Some(ref cover_bmp) = media_cover_bmp {
-                        draw_rounded_bitmap_cover(rt, &d2d.factory, cover_bmp, m.container, 7.0);
+                        draw_rounded_bitmap_cover(
+                            rt,
+                            &d2d.factory,
+                            cover_bmp,
+                            m.container,
+                            sizes.radius,
+                        );
                         let scrim_alpha = if any_media_hover || is_card_open {
                             0.62
                         } else {
@@ -1287,30 +1284,19 @@ impl DockSurface {
                         to_d2d(text_col)
                     };
                     self.brush_a.SetColor(&icon_col);
-                    draw_prev_icon(
-                        rt,
-                        &d2d.factory,
-                        (m.prev.left + m.prev.right) * 0.5,
-                        (m.prev.top + m.prev.bottom) * 0.5,
-                        &self.brush_a,
-                    );
                     let p_cx = (m.play_pause.left + m.play_pause.right) * 0.5;
                     let p_cy = (m.play_pause.top + m.play_pause.bottom) * 0.5;
+                    rt.SetTransform(&grown(p_cx, p_cy, sizes.text_scale));
+                    draw_prev_icon(rt, &d2d.factory, p_cx - 24.0, p_cy, &self.brush_a);
                     if media.is_playing {
                         draw_pause_icon(rt, p_cx, p_cy, &self.brush_a);
                     } else {
                         draw_play_icon(rt, &d2d.factory, p_cx, p_cy, &self.brush_a);
                     }
-                    draw_next_icon(
-                        rt,
-                        &d2d.factory,
-                        (m.next.left + m.next.right) * 0.5,
-                        (m.next.top + m.next.bottom) * 0.5,
-                        &self.brush_a,
-                    );
+                    draw_next_icon(rt, &d2d.factory, p_cx + 24.0, p_cy, &self.brush_a);
+                    rt.SetTransform(&plain);
                 }
 
-                let base_icon_sz = config.layout.icon_size.clamp(18.0, h - 10.0);
                 let mut dragged_overlay: Option<(Option<ID2D1Bitmap>, f32, f32)> = None;
                 for slot in &layout.slots {
                     let idx = slot.index;
@@ -1324,7 +1310,7 @@ impl DockSurface {
                         .unwrap_or(0.0)
                         .clamp(0.0, 1.0);
                     let cx = (slot.rect.left + slot.rect.right) * 0.5;
-                    let cy = (slot.rect.top + slot.rect.bottom) * 0.5 - 1.5 - 1.8 * hover_t;
+                    let cy = (slot.rect.top + slot.rect.bottom) * 0.5 - 1.8 * hover_t;
 
                     if is_dragged {
                         self.brush_a.SetColor(&D2D1_COLOR_F {
@@ -1340,14 +1326,12 @@ impl DockSurface {
                                 right: slot.rect.right - 2.0,
                                 bottom: slot.rect.bottom - 2.0,
                             },
-                            radiusX: 7.0,
-                            radiusY: 7.0,
+                            radiusX: sizes.radius,
+                            radiusY: sizes.radius,
                         };
                         rt.DrawRoundedRectangle(&placeholder, &self.brush_a, 1.2, None);
                         if let Some((_, drag_x)) = drag_visual {
-                            let max_slot_icon =
-                                (slot.rect.right - slot.rect.left - 4.0).min(h - 10.0);
-                            let sz = base_icon_sz.min(max_slot_icon);
+                            let sz = sizes.icon * (slot.rect.right - slot.rect.left) / sizes.cell;
                             let bmp = resolved_icons.get(idx).and_then(|b| b.clone());
                             dragged_overlay = Some((bmp, drag_x, (sz * 1.1).min(h - 6.0)));
                         }
@@ -1368,21 +1352,21 @@ impl DockSurface {
                         });
                         let tile = D2D1_ROUNDED_RECT {
                             rect: D2D_RECT_F {
-                                left: slot.rect.left + 1.0,
-                                top: slot.rect.top + 1.0,
-                                right: slot.rect.right - 1.0,
-                                bottom: slot.rect.bottom - 1.0,
+                                left: slot.rect.left,
+                                top: slot.rect.top,
+                                right: slot.rect.right,
+                                bottom: slot.rect.bottom,
                             },
-                            radiusX: 7.0,
-                            radiusY: 7.0,
+                            radiusX: sizes.radius,
+                            radiusY: sizes.radius,
                         };
                         rt.FillRoundedRectangle(&tile, &self.brush_a);
                     }
 
-                    let max_slot_icon = (slot.rect.right - slot.rect.left - 4.0).min(h - 10.0);
-                    let sz = base_icon_sz.min(max_slot_icon);
+                    let slot_w = slot.rect.right - slot.rect.left;
+                    let sz = sizes.icon * slot_w / sizes.cell;
                     let scale = 1.0 + (config.appearance.hover_scale - 1.0).max(0.0) * hover_t;
-                    let draw_sz = (sz * scale).min(h - 8.0);
+                    let draw_sz = (sz * scale).min(slot_w);
                     let icon_rect = D2D_RECT_F {
                         left: cx - draw_sz * 0.5,
                         top: cy - draw_sz * 0.5,
@@ -1400,7 +1384,7 @@ impl DockSurface {
                     }
 
                     if item.is_running() {
-                        let dot_y = h - 4.5;
+                        let dot_y = slot.rect.bottom - sizes.margin * 0.5;
                         let pill_w = if item.is_focused {
                             14.0
                         } else if item.windows.len() > 1 {
@@ -1408,7 +1392,7 @@ impl DockSurface {
                         } else {
                             5.0
                         };
-                        let pill_h = 2.5;
+                        let pill_h = (sizes.margin * 0.6).min(2.5);
                         let a = if item.is_focused {
                             accent_col.a
                         } else {
@@ -1436,7 +1420,7 @@ impl DockSurface {
 
                 if let Some((bmp_opt, dx, draw_sz)) = dragged_overlay {
                     let clamped_x = dx.clamp(16.0, (fw - 16.0).max(16.0));
-                    let cy = h * 0.5 - 2.0;
+                    let cy = h * 0.5;
                     let half = draw_sz * 0.5 + 4.0;
                     let pill = D2D1_ROUNDED_RECT {
                         rect: D2D_RECT_F {
@@ -1479,56 +1463,24 @@ impl DockSurface {
                     }
                 }
 
-                if let Some(ur) = layout.usage_rect {
-                    let is_on = active_panel == ActivePanel::Usage;
-                    if hover_widget == HoverWidget::Usage || is_on {
-                        self.brush_a.SetColor(&to_d2d(hover_col));
-                        let bg = D2D1_ROUNDED_RECT {
-                            rect: ur,
-                            radiusX: 7.0,
-                            radiusY: 7.0,
-                        };
-                        rt.FillRoundedRectangle(&bg, &self.brush_a);
-                    }
-                    let cx = (ur.left + ur.right) * 0.5;
-                    let cy = (ur.top + ur.bottom) * 0.5;
-                    self.brush_a
-                        .SetColor(&to_d2d(if is_on { accent_col } else { text_col }));
-                    self.brush_b.SetColor(&to_d2d(accent_col));
-                    draw_usage_icon(rt, cx, cy, &self.brush_a, &self.brush_b);
-                }
-
-                if let Some(tr) = layout.tray_rect {
-                    let is_on = active_panel == ActivePanel::Tray;
-                    if hover_widget == HoverWidget::Tray || is_on {
-                        self.brush_a.SetColor(&to_d2d(hover_col));
-                        let bg = D2D1_ROUNDED_RECT {
-                            rect: tr,
-                            radiusX: 7.0,
-                            radiusY: 7.0,
-                        };
-                        rt.FillRoundedRectangle(&bg, &self.brush_a);
-                    }
-                    let cx = (tr.left + tr.right) * 0.5;
-                    let cy = (tr.top + tr.bottom) * 0.5;
-                    self.brush_a
-                        .SetColor(&to_d2d(if is_on { accent_col } else { text_col }));
-                    draw_chevron_up_icon(rt, cx, cy, &d2d.round_stroke, &self.brush_a, is_on);
-                }
-
                 if let Some(clock_rect) = layout.clock_rect {
                     let is_on = active_panel == ActivePanel::UnifiedCenter;
                     if hover_widget == HoverWidget::Clock || is_on {
                         self.brush_a.SetColor(&to_d2d(hover_col));
                         let bg = D2D1_ROUNDED_RECT {
                             rect: clock_rect,
-                            radiusX: 7.0,
-                            radiusY: 7.0,
+                            radiusX: sizes.radius,
+                            radiusY: sizes.radius,
                         };
                         rt.FillRoundedRectangle(&bg, &self.brush_a);
                     }
                     self.brush_a
                         .SetColor(&to_d2d(if is_on { accent_col } else { text_col }));
+                    rt.SetTransform(&grown(
+                        (clock_rect.left + clock_rect.right) * 0.5,
+                        (clock_rect.top + clock_rect.bottom) * 0.5,
+                        sizes.text_scale,
+                    ));
                     rt.DrawText(
                         &self.cached_clock_wide,
                         &d2d.clock_format,
@@ -1537,6 +1489,7 @@ impl DockSurface {
                         D2D1_DRAW_TEXT_OPTIONS_NONE,
                         DWRITE_MEASURING_MODE_NATURAL,
                     );
+                    rt.SetTransform(&plain);
                 }
 
                 if pushed_layer {
@@ -1620,490 +1573,6 @@ impl DockSurface {
                 }
             }
             ok
-        }
-    }
-}
-
-pub struct UsagePopoverSurface {
-    rt: ID2D1HwndRenderTarget,
-}
-
-impl UsagePopoverSurface {
-    pub fn new(
-        d2d: &D2DContext,
-        hwnd: HWND,
-        width_px: u32,
-        height_px: u32,
-        dpi: u32,
-    ) -> Result<Self, String> {
-        let rt = create_software_rt(d2d, hwnd, width_px, height_px, dpi)?;
-        Ok(Self { rt })
-    }
-
-    pub fn resize(&mut self, width_px: u32, height_px: u32, dpi: u32) {
-        unsafe {
-            self.rt.SetDpi(dpi as f32, dpi as f32);
-            let _ = self.rt.Resize(&D2D_SIZE_U {
-                width: width_px.max(1),
-                height: height_px.max(1),
-            });
-        }
-    }
-
-    pub fn compute_size_dip(tool_count: usize) -> (f32, f32) {
-        let cols = tool_count.max(1) as f32;
-        (cols * 190.0, 146.0)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn render(
-        &mut self,
-        d2d: &D2DContext,
-        config: &Config,
-        usage: &[ToolUsage],
-        w_dip: f32,
-        h_dip: f32,
-    ) {
-        unsafe {
-            self.rt.BeginDraw();
-            self.rt.Clear(Some(&D2D1_COLOR_F {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.0,
-            }));
-
-            let bg_col = ColorRgba::from_hex(&config.appearance.background_color);
-            let surf_col = ColorRgba::from_hex(&config.appearance.surface_color);
-            let border_col = ColorRgba::from_hex(&config.appearance.border_color);
-            let accent_col = ColorRgba::from_hex(&config.appearance.accent_color);
-            let text_col = ColorRgba::from_hex(&config.appearance.text_color);
-            let muted_col = ColorRgba::from_hex(&config.appearance.muted_text_color);
-
-            let rr = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: 0.5,
-                    top: 0.5,
-                    right: w_dip - 0.5,
-                    bottom: h_dip - 0.5,
-                },
-                radiusX: 9.0,
-                radiusY: 9.0,
-            };
-            if let Ok(b) = self.rt.CreateSolidColorBrush(&to_d2d(bg_col), None) {
-                self.rt.FillRoundedRectangle(&rr, &b);
-            }
-            if let Ok(b) = self.rt.CreateSolidColorBrush(&to_d2d(border_col), None) {
-                self.rt.DrawRoundedRectangle(&rr, &b, 1.0, None);
-            }
-
-            let text_b = self.rt.CreateSolidColorBrush(&to_d2d(text_col), None).ok();
-            let muted_b = self.rt.CreateSolidColorBrush(&to_d2d(muted_col), None).ok();
-            let surf_b = self.rt.CreateSolidColorBrush(&to_d2d(surf_col), None).ok();
-            let accent_b = self
-                .rt
-                .CreateSolidColorBrush(&to_d2d(accent_col), None)
-                .ok();
-            let border_b = self
-                .rt
-                .CreateSolidColorBrush(&to_d2d(border_col), None)
-                .ok();
-
-            let col_w = 190.0f32;
-            let pad = 14.0f32;
-
-            for (col_idx, item) in usage.iter().enumerate() {
-                let col_x = col_idx as f32 * col_w;
-
-                if col_idx > 0 {
-                    if let Some(ref bb) = border_b {
-                        self.rt.DrawLine(
-                            D2D_POINT_2F { x: col_x, y: 12.0 },
-                            D2D_POINT_2F {
-                                x: col_x,
-                                y: h_dip - 12.0,
-                            },
-                            bb,
-                            1.0,
-                            None,
-                        );
-                    }
-                }
-
-                let inner_l = col_x + pad;
-                let inner_r = col_x + col_w - pad;
-                let bar_w = inner_r - inner_l;
-
-                if let Some(ref tb) = text_b {
-                    let hw: Vec<u16> = item.label.encode_utf16().collect();
-                    let hr = D2D_RECT_F {
-                        left: inner_l,
-                        top: 10.0,
-                        right: inner_r,
-                        bottom: 28.0,
-                    };
-                    self.rt.DrawText(
-                        &hw,
-                        &d2d.popover_header_format,
-                        &hr,
-                        tb,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
-                }
-
-                let rows = [
-                    ("Current session", item.pct_5h, &item.reset_5h, 36.0f32),
-                    ("Weekly limit", item.pct_7d, &item.reset_7d, 88.0f32),
-                ];
-
-                for (title, pct, reset_txt, y) in rows {
-                    if let Some(ref tb) = text_b {
-                        let tw: Vec<u16> = title.encode_utf16().collect();
-                        let tr = D2D_RECT_F {
-                            left: inner_l,
-                            top: y,
-                            right: inner_r - 36.0,
-                            bottom: y + 15.0,
-                        };
-                        self.rt.DrawText(
-                            &tw,
-                            &d2d.popover_label_format,
-                            &tr,
-                            tb,
-                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                            DWRITE_MEASURING_MODE_NATURAL,
-                        );
-
-                        let ps = format!("{}%", pct);
-                        let pw: Vec<u16> = ps.encode_utf16().collect();
-                        let pr = D2D_RECT_F {
-                            left: inner_r - 40.0,
-                            top: y,
-                            right: inner_r,
-                            bottom: y + 15.0,
-                        };
-                        self.rt.DrawText(
-                            &pw,
-                            &d2d.popover_value_format,
-                            &pr,
-                            tb,
-                            D2D1_DRAW_TEXT_OPTIONS_NONE,
-                            DWRITE_MEASURING_MODE_NATURAL,
-                        );
-                    }
-
-                    let bar_y = y + 19.0;
-                    let bar_h = 6.0;
-                    if let Some(ref sb) = surf_b {
-                        let track = D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F {
-                                left: inner_l,
-                                top: bar_y,
-                                right: inner_r,
-                                bottom: bar_y + bar_h,
-                            },
-                            radiusX: 3.0,
-                            radiusY: 3.0,
-                        };
-                        self.rt.FillRoundedRectangle(&track, sb);
-                    }
-                    let fill_w = (bar_w * (pct as f32 / 100.0))
-                        .max(if pct > 0 { 6.0 } else { 0.0 })
-                        .min(bar_w);
-                    if fill_w > 0.0 {
-                        if let Some(ref ab) = accent_b {
-                            let fill = D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F {
-                                    left: inner_l,
-                                    top: bar_y,
-                                    right: inner_l + fill_w,
-                                    bottom: bar_y + bar_h,
-                                },
-                                radiusX: 3.0,
-                                radiusY: 3.0,
-                            };
-                            self.rt.FillRoundedRectangle(&fill, ab);
-                        }
-                    }
-
-                    if let Some(ref mb) = muted_b {
-                        let rw: Vec<u16> = reset_txt.encode_utf16().collect();
-                        let sub_r = D2D_RECT_F {
-                            left: inner_l,
-                            top: bar_y + bar_h + 3.0,
-                            right: inner_r,
-                            bottom: bar_y + bar_h + 17.0,
-                        };
-                        self.rt.DrawText(
-                            &rw,
-                            &d2d.popover_sub_format,
-                            &sub_r,
-                            mb,
-                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                            DWRITE_MEASURING_MODE_NATURAL,
-                        );
-                    }
-                }
-            }
-
-            let _ = self.rt.EndDraw(None, None);
-        }
-    }
-}
-
-pub struct TrayPopoverSurface {
-    rt: ID2D1HwndRenderTarget,
-    bitmaps: HashMap<String, ID2D1Bitmap>,
-}
-
-impl TrayPopoverSurface {
-    pub const COLS: usize = 4;
-    pub const CELL_SIZE: f32 = 38.0;
-    pub const CELL_GAP: f32 = 6.0;
-    pub const PAD: f32 = 10.0;
-    pub const FOOTER_H: f32 = 24.0;
-
-    pub fn new(
-        d2d: &D2DContext,
-        hwnd: HWND,
-        width_px: u32,
-        height_px: u32,
-        dpi: u32,
-    ) -> Result<Self, String> {
-        let rt = create_software_rt(d2d, hwnd, width_px, height_px, dpi)?;
-        Ok(Self {
-            rt,
-            bitmaps: HashMap::new(),
-        })
-    }
-
-    pub fn resize(&mut self, width_px: u32, height_px: u32, dpi: u32) {
-        unsafe {
-            self.rt.SetDpi(dpi as f32, dpi as f32);
-            let _ = self.rt.Resize(&D2D_SIZE_U {
-                width: width_px.max(1),
-                height: height_px.max(1),
-            });
-        }
-    }
-
-    pub fn compute_size_dip(count: usize) -> (f32, f32) {
-        let c = count.max(1);
-        let cols = c.min(Self::COLS);
-        let rows = c.div_ceil(Self::COLS);
-        let w = (Self::PAD * 2.0
-            + cols as f32 * Self::CELL_SIZE
-            + cols.saturating_sub(1) as f32 * Self::CELL_GAP)
-            .max(148.0);
-        let h = Self::PAD * 2.0
-            + rows as f32 * Self::CELL_SIZE
-            + rows.saturating_sub(1) as f32 * Self::CELL_GAP
-            + Self::FOOTER_H;
-        (w, h)
-    }
-
-    pub fn cell_rect(index: usize) -> D2D_RECT_F {
-        let col = index % Self::COLS;
-        let row = index / Self::COLS;
-        let x = Self::PAD + col as f32 * (Self::CELL_SIZE + Self::CELL_GAP);
-        let y = Self::PAD + row as f32 * (Self::CELL_SIZE + Self::CELL_GAP);
-        D2D_RECT_F {
-            left: x,
-            top: y,
-            right: x + Self::CELL_SIZE,
-            bottom: y + Self::CELL_SIZE,
-        }
-    }
-
-    fn get_or_upload_bitmap(&mut self, key: &str, bmp: &IconBitmap) -> Option<ID2D1Bitmap> {
-        if let Some(existing) = self.bitmaps.get(key) {
-            return Some(existing.clone());
-        }
-        unsafe {
-            let props = D2D1_BITMAP_PROPERTIES {
-                pixelFormat: D2D1_PIXEL_FORMAT {
-                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                },
-                dpiX: 96.0,
-                dpiY: 96.0,
-            };
-            let created = self
-                .rt
-                .CreateBitmap(
-                    D2D_SIZE_U {
-                        width: bmp.width,
-                        height: bmp.height,
-                    },
-                    Some(bmp.bgra.as_ptr() as *const c_void),
-                    bmp.width * 4,
-                    &props,
-                )
-                .ok()?;
-            self.bitmaps.insert(key.to_string(), created.clone());
-            Some(created)
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn render(
-        &mut self,
-        d2d: &D2DContext,
-        config: &Config,
-        items: &[TrayAppItem],
-        hover_index: Option<usize>,
-        icon_cache: &mut IconCache,
-        w_dip: f32,
-        h_dip: f32,
-    ) {
-        let mut bitmaps = Vec::with_capacity(items.len());
-        for item in items {
-            let bmp = if item.is_riceland {
-                icon_cache.get_riceland_logo()
-            } else {
-                icon_cache.get_for_tray_app(
-                    &item.exe_path,
-                    item.aumid.as_deref(),
-                    item.icon_snapshot.as_deref(),
-                )
-            };
-            let key = if item.is_riceland {
-                "__riceland_logo__".to_string()
-            } else {
-                format!(
-                    "tray:{}",
-                    item.aumid
-                        .as_deref()
-                        .unwrap_or(&item.exe_path)
-                        .to_lowercase()
-                )
-            };
-            bitmaps.push(self.get_or_upload_bitmap(&key, &bmp));
-        }
-
-        unsafe {
-            self.rt.BeginDraw();
-            self.rt.Clear(Some(&D2D1_COLOR_F {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.0,
-            }));
-
-            let bg_col = ColorRgba::from_hex(&config.appearance.background_color);
-            let surf_col = ColorRgba::from_hex(&config.appearance.surface_color);
-            let border_col = ColorRgba::from_hex(&config.appearance.border_color);
-            let hover_col = ColorRgba::from_hex(&config.appearance.hover_pill_color);
-            let text_col = ColorRgba::from_hex(&config.appearance.text_color);
-            let muted_col = ColorRgba::from_hex(&config.appearance.muted_text_color);
-
-            let rr = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: 0.5,
-                    top: 0.5,
-                    right: w_dip - 0.5,
-                    bottom: h_dip - 0.5,
-                },
-                radiusX: 9.0,
-                radiusY: 9.0,
-            };
-            if let Ok(b) = self.rt.CreateSolidColorBrush(&to_d2d(bg_col), None) {
-                self.rt.FillRoundedRectangle(&rr, &b);
-            }
-            if let Ok(b) = self.rt.CreateSolidColorBrush(&to_d2d(border_col), None) {
-                self.rt.DrawRoundedRectangle(&rr, &b, 1.0, None);
-            }
-
-            let surf_b = self.rt.CreateSolidColorBrush(&to_d2d(surf_col), None).ok();
-            let hover_b = self.rt.CreateSolidColorBrush(&to_d2d(hover_col), None).ok();
-            let border_b = self
-                .rt
-                .CreateSolidColorBrush(&to_d2d(border_col), None)
-                .ok();
-            let text_b = self.rt.CreateSolidColorBrush(&to_d2d(text_col), None).ok();
-            let muted_b = self.rt.CreateSolidColorBrush(&to_d2d(muted_col), None).ok();
-
-            for (i, _item) in items.iter().enumerate() {
-                let cell = Self::cell_rect(i);
-                let is_hov = hover_index == Some(i);
-                let tile_b = if is_hov {
-                    hover_b.as_ref().or(surf_b.as_ref())
-                } else {
-                    surf_b.as_ref()
-                };
-                if let Some(tb) = tile_b {
-                    let trr = D2D1_ROUNDED_RECT {
-                        rect: cell,
-                        radiusX: 7.0,
-                        radiusY: 7.0,
-                    };
-                    self.rt.FillRoundedRectangle(&trr, tb);
-                }
-                if let Some(Some(bmp)) = bitmaps.get(i) {
-                    let cx = (cell.left + cell.right) * 0.5;
-                    let cy = (cell.top + cell.bottom) * 0.5;
-                    let sz = if is_hov { 22.0 } else { 20.0 };
-                    let ir = D2D_RECT_F {
-                        left: cx - sz * 0.5,
-                        top: cy - sz * 0.5,
-                        right: cx + sz * 0.5,
-                        bottom: cy + sz * 0.5,
-                    };
-                    self.rt.DrawBitmap(
-                        bmp,
-                        Some(&ir),
-                        1.0,
-                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                        None,
-                    );
-                }
-            }
-
-            let footer_y = h_dip - Self::FOOTER_H;
-            if let Some(ref bb) = border_b {
-                self.rt.DrawLine(
-                    D2D_POINT_2F {
-                        x: 10.0,
-                        y: footer_y,
-                    },
-                    D2D_POINT_2F {
-                        x: w_dip - 10.0,
-                        y: footer_y,
-                    },
-                    bb,
-                    1.0,
-                    None,
-                );
-            }
-            let footer_label = hover_index
-                .and_then(|i| items.get(i))
-                .map(|it| it.name.as_str())
-                .unwrap_or("System Tray");
-            let wide: Vec<u16> = footer_label.encode_utf16().collect();
-            let fbrush = if hover_index.is_some() {
-                text_b.as_ref()
-            } else {
-                muted_b.as_ref()
-            };
-            if let Some(fb) = fbrush {
-                let fr = D2D_RECT_F {
-                    left: 8.0,
-                    top: footer_y + 1.0,
-                    right: w_dip - 8.0,
-                    bottom: h_dip - 2.0,
-                };
-                self.rt.DrawText(
-                    &wide,
-                    &d2d.tray_footer_format,
-                    &fr,
-                    fb,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-            }
-
-            let _ = self.rt.EndDraw(None, None);
         }
     }
 }
@@ -2248,136 +1717,6 @@ pub(crate) unsafe fn draw_next_icon(
         radiusY: 0.8,
     };
     rt.FillRoundedRectangle(&bar, brush);
-}
-
-unsafe fn draw_chevron_up_icon(
-    rt: &ID2D1RenderTarget,
-    cx: f32,
-    cy: f32,
-    stroke: &ID2D1StrokeStyle,
-    brush: &ID2D1SolidColorBrush,
-    inverted_down: bool,
-) {
-    let (dy_edge, dy_tip) = if inverted_down {
-        (-2.0, 2.2)
-    } else {
-        (2.0, -2.2)
-    };
-    let left = D2D_POINT_2F {
-        x: cx - 4.2,
-        y: cy + dy_edge,
-    };
-    let tip = D2D_POINT_2F {
-        x: cx,
-        y: cy + dy_tip,
-    };
-    let right = D2D_POINT_2F {
-        x: cx + 4.2,
-        y: cy + dy_edge,
-    };
-    rt.DrawLine(left, tip, brush, 1.7, stroke);
-    rt.DrawLine(tip, right, brush, 1.7, stroke);
-}
-
-unsafe fn draw_start_icon(rt: &ID2D1RenderTarget, cx: f32, cy: f32, brush: &ID2D1SolidColorBrush) {
-    let sz = 4.6;
-    let gap = 1.8;
-    let coords = [
-        (cx - sz - gap * 0.5, cy - sz - gap * 0.5),
-        (cx + gap * 0.5, cy - sz - gap * 0.5),
-        (cx - sz - gap * 0.5, cy + gap * 0.5),
-        (cx + gap * 0.5, cy + gap * 0.5),
-    ];
-    for (x, y) in coords {
-        let rr = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left: x,
-                top: y,
-                right: x + sz,
-                bottom: y + sz,
-            },
-            radiusX: 1.2,
-            radiusY: 1.2,
-        };
-        rt.FillRoundedRectangle(&rr, brush);
-    }
-}
-
-#[allow(dead_code)]
-unsafe fn draw_control_sliders_icon(
-    rt: &ID2D1HwndRenderTarget,
-    cx: f32,
-    cy: f32,
-    stroke: &ID2D1StrokeStyle,
-    brush: &ID2D1SolidColorBrush,
-    accent: &ID2D1SolidColorBrush,
-) {
-    let y1 = cy - 2.8;
-    let y2 = cy + 2.8;
-    rt.DrawLine(
-        D2D_POINT_2F { x: cx - 5.5, y: y1 },
-        D2D_POINT_2F { x: cx + 5.5, y: y1 },
-        brush,
-        1.4,
-        stroke,
-    );
-    rt.DrawLine(
-        D2D_POINT_2F { x: cx - 5.5, y: y2 },
-        D2D_POINT_2F { x: cx + 5.5, y: y2 },
-        brush,
-        1.4,
-        stroke,
-    );
-    let k1 = D2D1_ROUNDED_RECT {
-        rect: D2D_RECT_F {
-            left: cx - 3.2,
-            top: y1 - 2.0,
-            right: cx + 0.4,
-            bottom: y1 + 2.0,
-        },
-        radiusX: 1.8,
-        radiusY: 1.8,
-    };
-    let k2 = D2D1_ROUNDED_RECT {
-        rect: D2D_RECT_F {
-            left: cx + 0.2,
-            top: y2 - 2.0,
-            right: cx + 3.8,
-            bottom: y2 + 2.0,
-        },
-        radiusX: 1.8,
-        radiusY: 1.8,
-    };
-    rt.FillRoundedRectangle(&k1, accent);
-    rt.FillRoundedRectangle(&k2, accent);
-}
-
-unsafe fn draw_usage_icon(
-    rt: &ID2D1RenderTarget,
-    cx: f32,
-    cy: f32,
-    brush: &ID2D1SolidColorBrush,
-    accent: &ID2D1SolidColorBrush,
-) {
-    let base_y = cy + 5.0;
-    let bars = [
-        (cx - 5.2, 5.5, brush),
-        (cx - 1.2, 10.0, accent),
-        (cx + 2.8, 7.5, brush),
-    ];
-    for (x, bh, b) in bars {
-        let rr = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left: x,
-                top: base_y - bh,
-                right: x + 2.4,
-                bottom: base_y,
-            },
-            radiusX: 1.0,
-            radiusY: 1.0,
-        };
-        rt.FillRoundedRectangle(&rr, b);
-    }
 }
 
 pub(crate) unsafe fn draw_rounded_bitmap_cover(
@@ -2572,206 +1911,6 @@ pub(crate) unsafe fn draw_music_icon(
     );
 }
 
-unsafe fn draw_menu_button_icon(
-    rt: &ID2D1RenderTarget,
-    icon: MenuButtonIcon,
-    cx: f32,
-    cy: f32,
-    stroke: &ID2D1StrokeStyle,
-    brush: &ID2D1SolidColorBrush,
-    accent: &ID2D1SolidColorBrush,
-) {
-    match icon {
-        MenuButtonIcon::Grid => draw_start_icon(rt, cx, cy, brush),
-        MenuButtonIcon::Activity => draw_usage_icon(rt, cx, cy, brush, accent),
-        MenuButtonIcon::Tray => draw_chevron_up_icon(rt, cx, cy, stroke, brush, false),
-        MenuButtonIcon::Music => draw_music_icon(rt, cx, cy, stroke, brush),
-        MenuButtonIcon::Sparkles => {
-            rt.DrawLine(
-                D2D_POINT_2F { x: cx, y: cy - 5.8 },
-                D2D_POINT_2F { x: cx, y: cy + 5.8 },
-                brush,
-                1.5,
-                stroke,
-            );
-            rt.DrawLine(
-                D2D_POINT_2F { x: cx - 5.8, y: cy },
-                D2D_POINT_2F { x: cx + 5.8, y: cy },
-                brush,
-                1.5,
-                stroke,
-            );
-            rt.DrawLine(
-                D2D_POINT_2F {
-                    x: cx - 3.6,
-                    y: cy - 3.6,
-                },
-                D2D_POINT_2F {
-                    x: cx + 3.6,
-                    y: cy + 3.6,
-                },
-                accent,
-                1.3,
-                stroke,
-            );
-            rt.DrawLine(
-                D2D_POINT_2F {
-                    x: cx + 3.6,
-                    y: cy - 3.6,
-                },
-                D2D_POINT_2F {
-                    x: cx - 3.6,
-                    y: cy + 3.6,
-                },
-                accent,
-                1.3,
-                stroke,
-            );
-        }
-        MenuButtonIcon::Sliders => {
-            for (dy, kx) in [(-3.6, cx - 2.2), (0.0, cx + 2.4), (3.6, cx - 0.8)] {
-                rt.DrawLine(
-                    D2D_POINT_2F {
-                        x: cx - 5.5,
-                        y: cy + dy,
-                    },
-                    D2D_POINT_2F {
-                        x: cx + 5.5,
-                        y: cy + dy,
-                    },
-                    brush,
-                    1.3,
-                    stroke,
-                );
-                rt.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: D2D_POINT_2F { x: kx, y: cy + dy },
-                        radiusX: 1.8,
-                        radiusY: 1.8,
-                    },
-                    accent,
-                );
-            }
-        }
-        MenuButtonIcon::Bell => {
-            let body = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: cx - 4.0,
-                    top: cy - 4.5,
-                    right: cx + 4.0,
-                    bottom: cy + 2.5,
-                },
-                radiusX: 3.5,
-                radiusY: 3.5,
-            };
-            rt.DrawRoundedRectangle(&body, brush, 1.4, None);
-            rt.DrawLine(
-                D2D_POINT_2F {
-                    x: cx - 5.2,
-                    y: cy + 2.5,
-                },
-                D2D_POINT_2F {
-                    x: cx + 5.2,
-                    y: cy + 2.5,
-                },
-                brush,
-                1.5,
-                stroke,
-            );
-            rt.FillEllipse(
-                &D2D1_ELLIPSE {
-                    point: D2D_POINT_2F { x: cx, y: cy + 4.7 },
-                    radiusX: 1.4,
-                    radiusY: 1.4,
-                },
-                brush,
-            );
-        }
-        MenuButtonIcon::Calendar => {
-            let box_r = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: cx - 5.2,
-                    top: cy - 4.2,
-                    right: cx + 5.2,
-                    bottom: cy + 5.2,
-                },
-                radiusX: 2.0,
-                radiusY: 2.0,
-            };
-            rt.DrawRoundedRectangle(&box_r, brush, 1.35, None);
-            rt.DrawLine(
-                D2D_POINT_2F {
-                    x: cx - 5.0,
-                    y: cy - 1.2,
-                },
-                D2D_POINT_2F {
-                    x: cx + 5.0,
-                    y: cy - 1.2,
-                },
-                brush,
-                1.2,
-                stroke,
-            );
-            rt.DrawLine(
-                D2D_POINT_2F {
-                    x: cx - 2.4,
-                    y: cy - 5.8,
-                },
-                D2D_POINT_2F {
-                    x: cx - 2.4,
-                    y: cy - 3.4,
-                },
-                brush,
-                1.35,
-                stroke,
-            );
-            rt.DrawLine(
-                D2D_POINT_2F {
-                    x: cx + 2.4,
-                    y: cy - 5.8,
-                },
-                D2D_POINT_2F {
-                    x: cx + 2.4,
-                    y: cy - 3.4,
-                },
-                brush,
-                1.35,
-                stroke,
-            );
-        }
-        MenuButtonIcon::Layers => {
-            for dy in [-3.4f32, 0.2, 3.8] {
-                rt.DrawLine(
-                    D2D_POINT_2F {
-                        x: cx - 5.4,
-                        y: cy + dy,
-                    },
-                    D2D_POINT_2F {
-                        x: cx,
-                        y: cy + dy + 1.8,
-                    },
-                    brush,
-                    1.35,
-                    stroke,
-                );
-                rt.DrawLine(
-                    D2D_POINT_2F {
-                        x: cx,
-                        y: cy + dy + 1.8,
-                    },
-                    D2D_POINT_2F {
-                        x: cx + 5.4,
-                        y: cy + dy,
-                    },
-                    brush,
-                    1.35,
-                    stroke,
-                );
-            }
-        }
-    }
-}
-
 fn to_d2d(c: ColorRgba) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
         r: c.r,
@@ -2783,4 +1922,109 @@ fn to_d2d(c: ColorRgba) -> D2D1_COLOR_F {
 
 pub fn rect_contains(rect: &D2D_RECT_F, x: f32, y: f32) -> bool {
     x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn every_item_shares_one_size_and_spacing() {
+        let icon = |glyph: &str| StudioItem::Icon {
+            id: glyph.into(),
+            glyph: glyph.into(),
+        };
+        let windows = || StudioItem::Windows {
+            id: "windows".into(),
+        };
+        let app = |key: &str| DockItem {
+            key: key.into(),
+            name: key.into(),
+            exe_path: String::new(),
+            args: String::new(),
+            is_pinned: false,
+            pinned_id: None,
+            windows: Vec::new(),
+            is_focused: false,
+        };
+        let open = [app("a"), app("b")];
+        let clock = || StudioItem::Clock { id: "clock".into() };
+        let rows = [
+            vec![icon("grid"), windows()],
+            vec![windows(), icon("star"), icon("bot")],
+            vec![icon("grid")],
+            vec![icon("grid"), clock(), windows()],
+        ];
+        for (height, size) in [
+            (36, 18.0),
+            (46, 26.0),
+            (48, 34.0),
+            (51, 36.0),
+            (64, 40.0),
+            (64, 18.0),
+        ] {
+            for (row, spread) in rows.iter().flat_map(|r| [0.0, -20.0, 12.0].map(|s| (r, s))) {
+                for items in [&open[..], &[]] {
+                    let mut config = Config::default();
+                    config.layout.icon_size = size;
+                    config.layout.height = height;
+                    config.layout.spread = spread;
+                    let mut studio = config.studio();
+                    studio.items = row.clone();
+                    config.studio = Some(studio);
+                    let l = compute_dock_layout(&config, items, &MediaState::default(), 1900.0);
+                    let mut cells: Vec<D2D_RECT_F> = l.icons.iter().map(|i| i.rect).collect();
+                    cells.extend(l.slots.iter().map(|s| s.rect));
+                    for c in &cells {
+                        assert!((c.right - c.left - l.sizes.cell).abs() < 0.01);
+                        assert!((c.bottom - c.top - l.sizes.cell).abs() < 0.01);
+                        assert!((c.top - l.sizes.pad).abs() < 0.01);
+                    }
+                    cells.extend(l.clock_rect);
+                    if cells.is_empty() {
+                        continue;
+                    }
+                    cells.sort_by(|a, b| a.left.total_cmp(&b.left));
+                    let right = l.width_dip - cells[cells.len() - 1].right;
+                    let ends = spread.max(0.0);
+                    assert!((cells[0].left - l.sizes.pad - ends).abs() < 0.01);
+                    assert!((right - l.sizes.pad - ends).abs() < 0.01);
+                    for pair in cells.windows(2) {
+                        assert!((pair[1].left - pair[0].right - l.sizes.gap).abs() < 0.01);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_wide_dock_closes_its_gaps_before_shrinking_icons() {
+        let mut config = Config::default();
+        config.layout.icon_size = 28.0;
+        config.layout.height = 49;
+        config.layout.spread = 48.0;
+        let mut studio = config.studio();
+        studio.items = vec![StudioItem::Windows {
+            id: "windows".into(),
+        }];
+        config.studio = Some(studio);
+        let items: Vec<DockItem> = (0..20)
+            .map(|i| DockItem {
+                key: i.to_string(),
+                name: i.to_string(),
+                exe_path: String::new(),
+                args: String::new(),
+                is_pinned: false,
+                pinned_id: None,
+                windows: Vec::new(),
+                is_focused: false,
+            })
+            .collect();
+        let l = compute_dock_layout(&config, &items, &MediaState::default(), 1200.0);
+        assert!((l.width_dip - 1200.0).abs() < 1.0);
+        for s in &l.slots {
+            assert!((s.rect.right - s.rect.left - l.sizes.cell).abs() < 0.1);
+            assert!(s.rect.right <= l.width_dip);
+        }
+    }
 }

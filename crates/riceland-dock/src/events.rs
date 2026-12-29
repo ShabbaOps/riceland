@@ -10,6 +10,7 @@ pub const WM_APP_WIDGETS_UPDATED: u32 = WM_APP + 23;
 pub const WM_APP_TOGGLE_START_MENU: u32 = WM_APP + 24;
 pub const WM_APP_VIZ_WAKE: u32 = WM_APP + 25;
 pub const WM_APP_TRIM_RAM: u32 = WM_APP + 26;
+pub const WM_APP_COUNT_WINDOWS: u32 = WM_APP + 27;
 
 static CONTROLLER_HWND_GLOBAL: AtomicIsize = AtomicIsize::new(0);
 

@@ -3,8 +3,10 @@
 mod brightness;
 mod context_menu;
 mod control_center;
+mod dock_icons;
 mod dock_window;
 mod events;
+mod glyphs;
 mod icons;
 mod media;
 mod monitors;
@@ -13,6 +15,7 @@ mod panels_ui;
 mod renderer;
 mod start_menu;
 mod taskbar;
+mod tiles_ui;
 mod tray;
 mod tray_apps;
 mod unified_ui;
@@ -42,7 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, TranslateMessage, MSG,
 };
 
-use crate::dock_window::init_and_create_controller;
+use crate::dock_window::{init_and_create_controller, release_app_state};
 use crate::events::{post_to_controller, WM_APP_CONFIG_CHANGED, WM_APP_WIN_SETTINGS_CHANGED};
 use crate::taskbar::{restore_native_taskbars, TaskbarGuard};
 
@@ -102,6 +105,7 @@ fn main() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        release_app_state();
         CoUninitialize();
         let _ = CloseHandle(mutex_handle);
     }

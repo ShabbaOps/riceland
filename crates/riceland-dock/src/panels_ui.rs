@@ -744,42 +744,6 @@ pub(crate) unsafe fn draw_gear_glyph(
     }
 }
 
-pub(crate) unsafe fn draw_sun_glyph(
-    rt: &ID2D1HwndRenderTarget,
-    cx: f32,
-    cy: f32,
-    brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
-    stroke: &windows::Win32::Graphics::Direct2D::ID2D1StrokeStyle,
-) {
-    rt.DrawEllipse(
-        &D2D1_ELLIPSE {
-            point: D2D_POINT_2F { x: cx, y: cy },
-            radiusX: 3.1,
-            radiusY: 3.1,
-        },
-        brush,
-        1.4,
-        None,
-    );
-    for i in 0..8 {
-        let ang = (i as f32) * std::f32::consts::FRAC_PI_4;
-        let (s, c) = ang.sin_cos();
-        rt.DrawLine(
-            D2D_POINT_2F {
-                x: cx + c * 4.8,
-                y: cy + s * 4.8,
-            },
-            D2D_POINT_2F {
-                x: cx + c * 6.5,
-                y: cy + s * 6.5,
-            },
-            brush,
-            1.35,
-            stroke,
-        );
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaCardHover {
     None,
