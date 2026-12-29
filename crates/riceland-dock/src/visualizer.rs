@@ -853,8 +853,8 @@ impl Drop for CachedLayeredDib {
 
 #[derive(Clone, Copy)]
 pub struct VizStyle {
-    pub accent: ColorRgba,
-    pub text: ColorRgba,
+    pub tint: ColorRgba,
+    pub strength: f32,
     pub corner_radius: f32,
 }
 
@@ -876,11 +876,7 @@ pub fn present_psp_bars_layered(
     let w = w_px as usize;
     let h = h_px as usize;
 
-    let accent = style.accent;
-    let text = style.text;
-    let tint_r = accent.r * 0.78 + text.r * 0.22;
-    let tint_g = accent.g * 0.78 + text.g * 0.22;
-    let tint_b = accent.b * 0.78 + text.b * 0.22;
+    let (tint_r, tint_g, tint_b) = (style.tint.r, style.tint.g, style.tint.b);
 
     let pixels = dib.pixels_mut();
     pixels.fill(0);
@@ -926,7 +922,7 @@ pub fn present_psp_bars_layered(
         for py in y_start..h {
             let py_f = py as f32 + 0.5;
             let t_up = ((h as f32 - py_f) / bar_h).clamp(0.0, 1.0);
-            let base_alpha = (0.14 + 0.56 * t_up.powf(0.85)).clamp(0.0, 0.72);
+            let base_alpha = ((0.14 + 0.56 * t_up.powf(0.85)) * style.strength).clamp(0.0, 0.94);
 
             for px in x_start..x_end {
                 let px_f = px as f32 + 0.5;

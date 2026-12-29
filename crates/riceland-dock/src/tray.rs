@@ -69,7 +69,7 @@ pub fn show_tray_context_menu(hwnd: HWND, dock_enabled: bool) {
             return;
         };
 
-        let _ = AppendMenuW(hmenu, MF_STRING, IDM_SETTINGS, w!("Open Riceland Settings"));
+        let _ = AppendMenuW(hmenu, MF_STRING, IDM_SETTINGS, w!("Open Riceland Studio"));
         let _ = SetMenuDefaultItem(hmenu, IDM_SETTINGS as u32, 0);
         let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, None);
 

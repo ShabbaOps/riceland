@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::studio::StudioLayout;
 use crate::win_settings::WindowsTaskbarSettings;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +79,8 @@ pub struct LayoutConfig {
     pub icon_size: f32,
     #[serde(default = "default_icon_spacing")]
     pub icon_spacing: f32,
+    #[serde(default)]
+    pub spread: f32,
     #[serde(default = "default_padding_x")]
     pub padding_x: f32,
     #[serde(default = "default_corner_radius")]
@@ -100,6 +103,10 @@ pub struct LayoutConfig {
     pub hide_dock_in_fullscreen: bool,
     #[serde(default = "default_true")]
     pub hide_visualizer_in_fullscreen: bool,
+    #[serde(default)]
+    pub center_menus_on_icon: bool,
+    #[serde(default)]
+    pub waves_match_dock: bool,
     #[serde(default = "default_true")]
     pub show_usage: bool,
     #[serde(default = "default_true")]
@@ -181,6 +188,7 @@ impl Default for LayoutConfig {
             height: default_height(),
             icon_size: default_icon_size(),
             icon_spacing: default_icon_spacing(),
+            spread: 0.0,
             padding_x: default_padding_x(),
             corner_radius: default_corner_radius(),
             module_order: default_module_order(),
@@ -192,6 +200,8 @@ impl Default for LayoutConfig {
             show_visualizer: true,
             hide_dock_in_fullscreen: true,
             hide_visualizer_in_fullscreen: true,
+            center_menus_on_icon: false,
+            waves_match_dock: false,
             show_usage: true,
             show_tray_button: true,
             show_clock: true,
@@ -610,6 +620,8 @@ pub struct Config {
     pub dock_menus: Vec<DockMenuButton>,
     #[serde(default = "default_pinned_apps")]
     pub pinned_apps: Vec<PinnedApp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub studio: Option<StudioLayout>,
 }
 
 impl Default for Config {
@@ -626,6 +638,7 @@ impl Default for Config {
             start_menu: StartMenuConfig::default(),
             dock_menus: Vec::new(),
             pinned_apps: default_pinned_apps(),
+            studio: None,
         }
     }
 }
@@ -718,12 +731,14 @@ impl Config {
         let path = Self::config_path();
         if path.exists() {
             if let Ok(raw) = fs::read_to_string(&path) {
-                if let Ok(cfg) = serde_json::from_str::<Config>(&raw) {
+                if let Ok(mut cfg) = serde_json::from_str::<Config>(&raw) {
+                    cfg.normalize();
                     return cfg;
                 }
             }
         }
-        let cfg = Config::default();
+        let mut cfg = Config::default();
+        cfg.normalize();
         let _ = cfg.save();
         cfg
     }

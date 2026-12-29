@@ -79,6 +79,56 @@ export interface PinnedApp {
   icon_path?: string | null;
 }
 
+export type WidgetId =
+  | "apps"
+  | "calendar"
+  | "notifications"
+  | "media"
+  | "volume"
+  | "brightness"
+  | "wifi"
+  | "bluetooth"
+  | "night_light"
+  | "focus"
+  | "snip"
+  | "project"
+  | "usage"
+  | "tray"
+  | "clock"
+  | "controls";
+
+export interface MenuTile {
+  widget: WidgetId;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  off?: WidgetId[];
+}
+
+export interface MenuGrid {
+  cols: number;
+  rows: number;
+  tiles: MenuTile[];
+}
+
+export type DockItem =
+  | { id: string; type: "icon"; glyph: string }
+  | { id: string; type: "clock" | "media" | "pins" | "windows" | "divider" };
+
+export interface AppEntry {
+  name: string;
+  target: string;
+  icon: string | null;
+}
+
+export interface StudioLayout {
+  version: number;
+  items: DockItem[];
+  menus: Record<string, MenuGrid>;
+  win_key: string | null;
+}
+
 export interface RicelandConfig {
   enabled: boolean;
   hide_native_taskbar: boolean;
@@ -100,6 +150,7 @@ export interface RicelandConfig {
     height: number;
     icon_size: number;
     icon_spacing: number;
+    spread?: number;
     padding_x: number;
     corner_radius: number;
     module_order: DockModule[];
@@ -111,6 +162,8 @@ export interface RicelandConfig {
     show_visualizer: boolean;
     hide_dock_in_fullscreen: boolean;
     hide_visualizer_in_fullscreen: boolean;
+    center_menus_on_icon: boolean;
+    waves_match_dock: boolean;
     show_usage: boolean;
     show_tray_button: boolean;
     show_clock: boolean;
@@ -143,6 +196,7 @@ export interface RicelandConfig {
   start_menu: StartMenuConfig;
   dock_menus: DockMenuButton[];
   pinned_apps: PinnedApp[];
+  studio: StudioLayout;
 }
 
 export interface WindowsTaskbarSettings {
@@ -187,4 +241,13 @@ export interface SystemSnapshot {
   presets: PresetInfo[];
   config_path: string;
   dock_running: boolean;
+}
+
+export interface Canvas {
+  width: number;
+  height: number;
+  windows: number | null;
+  tray: number | null;
+  media: boolean | null;
+  open: string[];
 }

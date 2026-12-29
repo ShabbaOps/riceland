@@ -276,6 +276,27 @@ fn normalized_exe_key(path: &str) -> String {
         .to_lowercase()
 }
 
+fn pin_owns(pin: &str, exe_path: &str, exe_name: &str) -> bool {
+    if let Some((family, _)) = pin
+        .strip_prefix("shell:AppsFolder\\")
+        .and_then(|id| id.split_once('!'))
+    {
+        let family = family.to_lowercase();
+        let Some((name, publisher)) = family.rsplit_once('_') else {
+            return false;
+        };
+        return exe_path.to_lowercase().split('\\').any(|folder| {
+            folder == family
+                || (folder.starts_with(&format!("{name}_"))
+                    && folder.ends_with(&format!("_{publisher}")))
+        });
+    }
+    let key = normalized_exe_key(pin);
+    !key.is_empty()
+        && (exe_name == key
+            || pin.starts_with("shell:") && exe_name.strip_suffix(".exe") == Some(key.as_str()))
+}
+
 pub fn has_fullscreen_window_on_monitor(
     all_windows: &[TrackedWindow],
     monitor_hmonitor: isize,
@@ -301,6 +322,37 @@ pub fn has_fullscreen_window_on_monitor(
         && w.rect.right >= monitor_rect.right - 2
         && w.rect.bottom >= monitor_rect.bottom - 2;
     covers_screen && w.is_borderless_fullscreen
+}
+
+pub fn is_studio_exe(path: &str) -> bool {
+    normalized_exe_key(path) == "riceland-settings.exe"
+}
+
+pub fn studio_covers_monitor(
+    all_windows: &[TrackedWindow],
+    monitor_hmonitor: isize,
+    monitor_rect: RECT,
+) -> bool {
+    let wide = monitor_rect.right - monitor_rect.left;
+    let tall = monitor_rect.bottom - monitor_rect.top;
+    let mut here = all_windows
+        .iter()
+        .filter(|w| {
+            let large = (w.rect.right - w.rect.left) * 2 >= wide
+                && (w.rect.bottom - w.rect.top) * 2 >= tall;
+            !w.is_minimized
+                && w.hmonitor == monitor_hmonitor
+                && (large || is_studio_exe(&w.exe_name))
+        })
+        .peekable();
+    here.peek().is_some_and(|w| is_studio_exe(&w.exe_name))
+        && here.any(|w| {
+            is_studio_exe(&w.exe_name)
+                && w.rect.left <= monitor_rect.left
+                && w.rect.top <= monitor_rect.top
+                && w.rect.right >= monitor_rect.right
+                && w.rect.bottom >= monitor_rect.bottom
+        })
 }
 
 pub fn build_dock_items_for_monitor(
@@ -332,10 +384,9 @@ pub fn build_dock_items_for_monitor(
     if config.layout.show_pinned_apps {
         for pin in &config.pinned_apps {
             let expanded = expand_env_vars(&pin.path);
-            let pin_key = normalized_exe_key(&expanded);
             let mut group_wins = Vec::new();
             for w in &visible_windows {
-                if !pin_key.is_empty() && w.exe_name == pin_key {
+                if pin_owns(&expanded, &w.exe_path, &w.exe_name) {
                     group_wins.push((*w).clone());
                     matched_hwnds.push(w.hwnd);
                 }
@@ -452,6 +503,9 @@ pub fn activate_or_toggle_item(item: &DockItem) {
 }
 
 pub fn launch_app(path: &str, args: &str) {
+    if path.starts_with("shell:") {
+        return launch_app("explorer.exe", path);
+    }
     let wide_path: Vec<u16> = OsStr::new(path)
         .encode_wide()
         .chain(std::iter::once(0))
@@ -500,5 +554,23 @@ pub fn make_pinned_from_item(item: &DockItem) -> PinnedApp {
         path: item.exe_path.clone(),
         args: item.args.clone(),
         icon_path: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pin_claims_its_own_windows() {
+        let store = r"C:\Program Files\WindowsApps\SpotifyAB.SpotifyMusic_1.2.3.0_x64__zpdnekdrzrea0\Spotify.exe";
+        let pin = r"shell:AppsFolder\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify";
+        assert!(pin_owns(pin, store, "spotify.exe"));
+        assert!(!pin_owns(pin, r"C:\Other\spotify.exe", "spotify.exe"));
+        let brave = r"C:\Program Files\Brave\brave.exe";
+        assert!(pin_owns(brave, brave, "brave.exe"));
+        assert!(pin_owns(r"shell:AppsFolder\Brave", brave, "brave.exe"));
+        assert!(!pin_owns(r"C:\Files\Brave", brave, "brave.exe"));
+        assert!(!pin_owns("https://claude.ai", brave, "brave.exe"));
     }
 }

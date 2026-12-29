@@ -81,7 +81,6 @@ pub struct AudioOutputDevice {
 pub struct AudioState {
     pub volume: f32,
     pub muted: bool,
-    pub device_name: String,
 }
 
 impl Default for AudioState {
@@ -89,7 +88,6 @@ impl Default for AudioState {
         Self {
             volume: 0.5,
             muted: false,
-            device_name: "Speakers".into(),
         }
     }
 }
@@ -215,12 +213,10 @@ pub fn read_audio_state() -> AudioState {
     let Some(device) = get_default_audio_device() else {
         return AudioState::default();
     };
-    let device_name = read_device_name(&device);
     let Ok(vol) = (unsafe { device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) }) else {
         return AudioState {
             volume: 0.5,
             muted: false,
-            device_name,
         };
     };
     unsafe {
@@ -232,7 +228,6 @@ pub fn read_audio_state() -> AudioState {
         AudioState {
             volume: level,
             muted,
-            device_name,
         }
     }
 }

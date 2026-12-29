@@ -1,41 +1,34 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod apps;
+
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
-use std::sync::atomic::{AtomicIsize, Ordering};
 
-use riceland_core::{Config, PresetInfo, WindowsTaskbarSettings};
+use riceland_core::{Config, PinnedApp, PresetInfo, WindowsTaskbarSettings};
 use serde::Serialize;
 use tauri::Manager;
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{
-    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_TRANSIENTWINDOW,
-    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DWMWCP_DONOTROUND, DWMWCP_ROUND,
+use windows::Win32::Foundation::{
+    GetLastError, BOOL, ERROR_ALREADY_EXISTS, HWND, LPARAM, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFO,
-    MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HDC, HMONITOR,
+    MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
 };
-use windows::Win32::UI::Controls::MARGINS;
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, FindWindowW, GetWindowLongPtrW, GetWindowRect, IsZoomed, PostMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_WNDPROC, GWL_STYLE,
-    HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-    MINMAXINFO, MONITORINFOF_PRIMARY, NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE, SW_SHOWNORMAL, WM_APP, WM_GETMINMAXINFO,
-    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT, WM_SIZE, WNDPROC, WS_CAPTION,
-    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    FindWindowW, GetCursorPos, GetWindowRect, IsIconic, IsWindowVisible, PostMessageW,
+    SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, ShowWindow, MONITORINFOF_PRIMARY,
+    SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOZORDER, SW_RESTORE, SW_SHOWNORMAL, WM_APP,
 };
 
-static ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
-
 const WM_APP_CONFIG_CHANGED: u32 = WM_APP + 20;
+const WM_APP_COUNT_WINDOWS: u32 = WM_APP + 27;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const REPO_LATEST_API: &str = "https://api.github.com/repos/ShabbaOps/riceland/releases/latest";
 
@@ -139,6 +132,94 @@ unsafe extern "system" fn mon_cb(
     BOOL(1)
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct Canvas {
+    width: f64,
+    height: f64,
+    windows: Option<usize>,
+    tray: Option<usize>,
+    media: Option<bool>,
+    open: Vec<String>,
+}
+
+fn count_from_dock(monitor: HMONITOR, what: isize) -> Option<usize> {
+    unsafe {
+        let dock = FindWindowW(w!("RicelandControllerClass"), None).ok()?;
+        let mut count = 0usize;
+        let sent = SendMessageTimeoutW(
+            dock,
+            WM_APP_COUNT_WINDOWS,
+            WPARAM(monitor.0 as usize),
+            LPARAM(what),
+            SMTO_ABORTIFHUNG,
+            400,
+            Some(&mut count),
+        );
+        (sent.0 != 0).then(|| count.checked_sub(1)).flatten()
+    }
+}
+
+#[tauri::command]
+async fn get_canvas(window: tauri::WebviewWindow) -> Result<Canvas, String> {
+    let raw = window.hwnd().map_err(|e| e.to_string())?;
+    let hwnd = HWND(raw.0 as *mut _);
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    cover(hwnd, monitor);
+    let rect = monitor_rect(monitor).ok_or("No display")?;
+    let (mut dpi, mut dpi_y) = (96u32, 96u32);
+    let _ = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y) };
+    let scale = f64::from(dpi.max(96)) / 96.0;
+    Ok(Canvas {
+        width: f64::from(rect.right - rect.left) / scale,
+        height: f64::from(rect.bottom - rect.top) / scale,
+        windows: count_from_dock(monitor, 0),
+        tray: count_from_dock(monitor, 1),
+        media: count_from_dock(monitor, 2).map(|on| on > 0),
+        open: apps::open_exes(),
+    })
+}
+
+fn monitor_rect(monitor: HMONITOR) -> Option<RECT> {
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetMonitorInfoW(monitor, &mut info) }
+        .as_bool()
+        .then_some(info.rcMonitor)
+}
+
+fn cover(hwnd: HWND, monitor: HMONITOR) {
+    let Some(want) = monitor_rect(monitor) else {
+        return;
+    };
+    for _ in 0..2 {
+        let mut now = RECT::default();
+        unsafe {
+            if IsIconic(hwnd).as_bool() || GetWindowRect(hwnd, &mut now).is_err() || now == want {
+                return;
+            }
+            let _ = SetWindowPos(
+                hwnd,
+                HWND::default(),
+                want.left,
+                want.top,
+                want.right - want.left,
+                want.bottom - want.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+fn cursor_monitor() -> HMONITOR {
+    let mut at = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut at);
+        MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST)
+    }
+}
+
 #[tauri::command]
 fn get_snapshot() -> SystemSnapshot {
     let config = Config::load_or_create();
@@ -164,11 +245,51 @@ fn save_config(mut config: Config, from_json: Option<bool>) -> Result<(), String
         config.start_menu.pinned_apps = on_disk.start_menu.pinned_apps;
         config.pinned_apps = on_disk.pinned_apps;
     }
+    config.normalize();
     config.save()?;
     if !notify_running_dock() && config.enabled {
         spawn_dock_exe(false);
     }
     Ok(())
+}
+
+#[tauri::command]
+async fn pin_app(target: String, name: String) -> Result<Config, String> {
+    let (path, app) = apps::pin_path(target)?;
+    let mut cfg = Config::load_or_create();
+    if !cfg
+        .pinned_apps
+        .iter()
+        .any(|p| p.path.eq_ignore_ascii_case(&path))
+    {
+        let mut id = path.to_lowercase();
+        while cfg.pinned_apps.iter().any(|p| p.id == id) {
+            id.push('_');
+        }
+        cfg.pinned_apps.push(PinnedApp {
+            id,
+            name,
+            path,
+            args: String::new(),
+            icon_path: app,
+        });
+    }
+    if let Some(studio) = cfg.studio.as_mut() {
+        studio.ensure_pins();
+    }
+    cfg.normalize();
+    cfg.save()?;
+    let _ = notify_running_dock();
+    Ok(cfg)
+}
+
+#[tauri::command]
+fn unpin_app(id: String) -> Result<Config, String> {
+    let mut cfg = Config::load_or_create();
+    cfg.pinned_apps.retain(|p| p.id != id);
+    cfg.save()?;
+    let _ = notify_running_dock();
+    Ok(cfg)
 }
 
 #[tauri::command]
@@ -200,7 +321,7 @@ fn open_config_folder() {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn restart_dock() -> bool {
     let _ = Command::new("taskkill")
         .args(["/IM", "riceland.exe", "/F"])
@@ -226,7 +347,7 @@ fn parse_semver(tag: &str) -> Option<(u32, u32, u32)> {
     Some((major, minor, patch))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn check_for_updates() -> Result<UpdateCheckResult, String> {
     let cur_str = env!("CARGO_PKG_VERSION").to_string();
     let cur = parse_semver(&cur_str).unwrap_or((0, 0, 0));
@@ -269,7 +390,7 @@ fn check_for_updates() -> Result<UpdateCheckResult, String> {
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn install_update(setup_name: String, setup_url: String, sums_url: String) -> Result<(), String> {
     if !setup_url.starts_with("https://github.com/ShabbaOps/riceland/releases/")
         || !sums_url.starts_with("https://github.com/ShabbaOps/riceland/releases/")
@@ -324,172 +445,11 @@ fn apply_bar_preset(preset_id: String) -> Result<Config, String> {
 
 #[tauri::command]
 fn reset_defaults() -> Result<Config, String> {
-    let cfg = Config::default();
+    let mut cfg = Config::default();
+    cfg.normalize();
     cfg.save()?;
     let _ = notify_running_dock();
     Ok(cfg)
-}
-
-#[tauri::command]
-fn win_minimize(window: tauri::WebviewWindow) {
-    let _ = window.minimize();
-}
-
-#[tauri::command]
-fn win_toggle_maximize(window: tauri::WebviewWindow) {
-    if window.is_maximized().unwrap_or(false) {
-        let _ = window.unmaximize();
-    } else {
-        let _ = window.maximize();
-    }
-    if let Ok(raw) = window.hwnd() {
-        strip_native_caption(HWND(raw.0 as *mut _));
-    }
-}
-
-fn strip_native_caption(hwnd: HWND) {
-    unsafe {
-        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
-        let cleaned = (style & !(WS_CAPTION.0 | WS_SYSMENU.0))
-            | WS_POPUP.0
-            | WS_THICKFRAME.0
-            | WS_MINIMIZEBOX.0
-            | WS_MAXIMIZEBOX.0;
-        if cleaned != style {
-            SetWindowLongPtrW(hwnd, GWL_STYLE, cleaned as isize);
-            let _ = SetWindowPos(
-                hwnd,
-                HWND::default(),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-            );
-        }
-    }
-}
-
-fn update_window_corners(hwnd: HWND) {
-    unsafe {
-        let corner = if IsZoomed(hwnd).as_bool() {
-            DWMWCP_DONOTROUND
-        } else {
-            DWMWCP_ROUND
-        };
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            &corner as *const _ as *const _,
-            std::mem::size_of_val(&corner) as u32,
-        );
-    }
-}
-
-unsafe extern "system" fn frameless_wndproc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    match msg {
-        WM_NCCALCSIZE => {
-            if wparam.0 != 0 && IsZoomed(hwnd).as_bool() {
-                let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
-                let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                let mut mi = MONITORINFO {
-                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                    ..Default::default()
-                };
-                if GetMonitorInfoW(mon, &mut mi).as_bool() {
-                    params.rgrc[0] = mi.rcWork;
-                }
-            }
-            return LRESULT(0);
-        }
-        WM_NCPAINT => {
-            return LRESULT(0);
-        }
-        WM_NCACTIVATE => {
-            return LRESULT(1);
-        }
-        WM_NCHITTEST => {
-            if IsZoomed(hwnd).as_bool() {
-                return LRESULT(HTCLIENT as isize);
-            }
-            let x = (lparam.0 & 0xFFFF) as i16 as i32;
-            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            let mut wr = RECT::default();
-            if GetWindowRect(hwnd, &mut wr).is_ok() {
-                let b = 7;
-                let left = x < wr.left + b;
-                let right = x >= wr.right - b;
-                let top = y < wr.top + b;
-                let bottom = y >= wr.bottom - b;
-                let hit = match (left, right, top, bottom) {
-                    (true, _, true, _) => HTTOPLEFT,
-                    (_, true, true, _) => HTTOPRIGHT,
-                    (true, _, _, true) => HTBOTTOMLEFT,
-                    (_, true, _, true) => HTBOTTOMRIGHT,
-                    (true, _, _, _) => HTLEFT,
-                    (_, true, _, _) => HTRIGHT,
-                    (_, _, true, _) => HTTOP,
-                    (_, _, _, true) => HTBOTTOM,
-                    _ => HTCLIENT,
-                };
-                return LRESULT(hit as isize);
-            }
-            return LRESULT(HTCLIENT as isize);
-        }
-        WM_GETMINMAXINFO => {
-            let orig = ORIG_WNDPROC.load(Ordering::Acquire);
-            if orig != 0 {
-                let proc: WNDPROC = Some(std::mem::transmute::<
-                    isize,
-                    unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
-                >(orig));
-                let _ = CallWindowProcW(proc, hwnd, msg, wparam, lparam);
-            }
-            let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-            let mut mi = MONITORINFO {
-                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            if GetMonitorInfoW(mon, &mut mi).as_bool() {
-                let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
-                mmi.ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
-                mmi.ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
-                mmi.ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
-                mmi.ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
-            }
-            return LRESULT(0);
-        }
-        WM_SIZE => {
-            update_window_corners(hwnd);
-        }
-        _ => {}
-    }
-
-    let orig = ORIG_WNDPROC.load(Ordering::Acquire);
-    if orig != 0 {
-        let proc: WNDPROC = Some(std::mem::transmute::<
-            isize,
-            unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
-        >(orig));
-        CallWindowProcW(proc, hwnd, msg, wparam, lparam)
-    } else {
-        LRESULT(0)
-    }
-}
-
-fn install_frameless_subclass(hwnd: HWND) {
-    unsafe {
-        if ORIG_WNDPROC.load(Ordering::Acquire) == 0 {
-            let prev =
-                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, frameless_wndproc as *const () as isize);
-            ORIG_WNDPROC.store(prev, Ordering::Release);
-        }
-    }
 }
 
 #[tauri::command]
@@ -498,45 +458,10 @@ fn win_close(window: tauri::WebviewWindow) {
 }
 
 #[tauri::command]
-fn win_start_drag(window: tauri::WebviewWindow) {
-    let _ = window.start_dragging();
-}
-
-fn apply_glass_window(hwnd: HWND) {
-    install_frameless_subclass(hwnd);
-    strip_native_caption(hwnd);
-    unsafe {
-        let _ = SetWindowPos(
-            hwnd,
-            HWND::default(),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-        );
-        let margins = MARGINS {
-            cxLeftWidth: -1,
-            cxRightWidth: -1,
-            cyTopHeight: -1,
-            cyBottomHeight: -1,
-        };
-        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
-        let dark: i32 = 1;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            &dark as *const _ as *const _,
-            std::mem::size_of::<i32>() as u32,
-        );
-        update_window_corners(hwnd);
-        let backdrop = DWMSBT_TRANSIENTWINDOW;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            &backdrop as *const _ as *const _,
-            std::mem::size_of_val(&backdrop) as u32,
-        );
+fn studio_ready(window: tauri::WebviewWindow) {
+    if !window.is_visible().unwrap_or(true) {
+        let _ = window.show();
+        let _ = window.set_focus();
     }
 }
 
@@ -565,8 +490,13 @@ fn focus_existing_studio() -> bool {
     unsafe {
         if let Ok(hwnd) = FindWindowW(None, w!("Riceland Studio")) {
             if !hwnd.0.is_null() {
-                let _ = ShowWindow(hwnd, SW_RESTORE);
-                let _ = SetForegroundWindow(hwnd);
+                if IsIconic(hwnd).as_bool() {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                }
+                if IsWindowVisible(hwnd).as_bool() {
+                    cover(hwnd, cursor_monitor());
+                    let _ = SetForegroundWindow(hwnd);
+                }
                 return true;
             }
         }
@@ -574,24 +504,53 @@ fn focus_existing_studio() -> bool {
     false
 }
 
+fn starting_elsewhere() -> bool {
+    unsafe {
+        CreateMutexW(None, false, w!("RicelandStudioOpen")).is_ok()
+            && GetLastError() == ERROR_ALREADY_EXISTS
+    }
+}
+
 fn main() {
     if focus_existing_studio() {
         return;
     }
+    if starting_elsewhere() {
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if focus_existing_studio() {
+                return;
+            }
+        }
+    }
     tauri::Builder::default()
         .setup(|app| {
             if let Some(win) = app.get_webview_window("main") {
-                if let Ok(raw) = win.hwnd() {
-                    apply_glass_window(HWND(raw.0 as *mut _));
-                }
+                cover(HWND(win.hwnd()?.0 as *mut _), cursor_monitor());
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(20));
+                    if !win.is_visible().unwrap_or(true) {
+                        win.app_handle().exit(1);
+                    }
+                });
             }
             Ok(())
         })
         .on_window_event(|win, event| {
-            if matches!(event, tauri::WindowEvent::Resized(_)) {
-                if let Ok(raw) = win.hwnd() {
-                    strip_native_caption(HWND(raw.0 as *mut _));
-                }
+            let shifted = matches!(
+                event,
+                tauri::WindowEvent::Resized(_)
+                    | tauri::WindowEvent::Moved(_)
+                    | tauri::WindowEvent::ScaleFactorChanged { .. }
+            );
+            if !shifted || win.label() != "main" {
+                return;
+            }
+            if let Ok(raw) = win.hwnd() {
+                let hwnd = HWND(raw.0 as *mut _);
+                cover(hwnd, unsafe {
+                    MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+                });
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -604,11 +563,14 @@ fn main() {
             restart_dock,
             check_for_updates,
             install_update,
-            win_minimize,
-            win_toggle_maximize,
             win_close,
-            win_start_drag
+            get_canvas,
+            studio_ready,
+            pin_app,
+            unpin_app,
+            apps::list_apps,
+            apps::file_icons
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Riceland Settings");
+        .expect("error while running Riceland Studio");
 }

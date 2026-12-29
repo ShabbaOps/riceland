@@ -34,7 +34,6 @@ pub enum ContextMenuIcon {
     Sleep,
     Trash,
     Close,
-    Tray,
 }
 
 #[derive(Debug, Clone)]
@@ -963,28 +962,6 @@ unsafe fn draw_menu_icon(
                 D2D_POINT_2F {
                     x: cx - 3.8,
                     y: cy + 3.8,
-                },
-                brush,
-                1.6,
-                stroke,
-            );
-        }
-        ContextMenuIcon::Tray => {
-            rt.DrawLine(
-                D2D_POINT_2F {
-                    x: cx - 4.2,
-                    y: cy + 1.8,
-                },
-                D2D_POINT_2F { x: cx, y: cy - 2.4 },
-                brush,
-                1.6,
-                stroke,
-            );
-            rt.DrawLine(
-                D2D_POINT_2F { x: cx, y: cy - 2.4 },
-                D2D_POINT_2F {
-                    x: cx + 4.2,
-                    y: cy + 1.8,
                 },
                 brush,
                 1.6,

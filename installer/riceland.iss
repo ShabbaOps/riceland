@@ -32,6 +32,9 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "startup"; Description: "Launch Riceland when Windows starts"; GroupDescription: "Startup:"
 Name: "desktopicon"; Description: "Create a Desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: unchecked
 
+[InstallDelete]
+Type: files; Name: "{group}\Riceland Settings.lnk"
+
 [Files]
 Source: "..\target\release\riceland.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\release\riceland-settings.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -40,7 +43,7 @@ Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreve
 
 [Icons]
 Name: "{group}\Riceland"; Filename: "{app}\riceland.exe"; WorkingDir: "{app}"; IconFilename: "{app}\riceland.ico"
-Name: "{group}\Riceland Settings"; Filename: "{app}\riceland-settings.exe"; WorkingDir: "{app}"; IconFilename: "{app}\riceland.ico"
+Name: "{group}\Riceland Studio"; Filename: "{app}\riceland-settings.exe"; WorkingDir: "{app}"; IconFilename: "{app}\riceland.ico"
 Name: "{group}\Restore Windows Taskbar"; Filename: "{app}\riceland.exe"; Parameters: "--restore-taskbar"; WorkingDir: "{app}"; IconFilename: "{app}\riceland.ico"
 Name: "{group}\Uninstall Riceland"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Riceland"; Filename: "{app}\riceland.exe"; WorkingDir: "{app}"; IconFilename: "{app}\riceland.ico"; Tasks: desktopicon
