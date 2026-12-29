@@ -126,6 +126,7 @@ jobs:
           Copy-Item "target\release\riceland-settings.exe" "$stage\"
           Copy-Item "assets\riceland.ico" "$stage\"
           Copy-Item "LICENSE" "$stage\LICENSE.txt"
+          Copy-Item "THIRD-PARTY-NOTICES.txt" "$stage\THIRD-PARTY-NOTICES.txt"
           Copy-Item "README.md" "$stage\README.md"
           Compress-Archive -Path "$stage\*" -DestinationPath "dist\Riceland-$version-portable-windows-x64.zip" -Force
           Remove-Item -Recurse -Force $stage

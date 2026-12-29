@@ -40,6 +40,7 @@ Source: "..\target\release\riceland.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\release\riceland-settings.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\riceland.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "..\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Riceland"; Filename: "{app}\riceland.exe"; WorkingDir: "{app}"; IconFilename: "{app}\riceland.ico"

@@ -76,6 +76,11 @@ pub fn check_and_apply_update() -> Result<bool, String> {
     if tag.is_empty() || setup_name.is_empty() || setup_url.is_empty() || sums_url.is_empty() {
         return Ok(false);
     }
+    if !setup_url.starts_with("https://github.com/ShabbaOps/riceland/releases/")
+        || !sums_url.starts_with("https://github.com/ShabbaOps/riceland/releases/")
+    {
+        return Ok(false);
+    }
     let Some(latest) = parse_semver(tag) else {
         return Ok(false);
     };

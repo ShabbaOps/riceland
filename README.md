@@ -40,3 +40,13 @@ cargo build --release --workspace
 ```powershell
 .\target\release\riceland.exe --restore-taskbar
 ```
+
+## Privacy and Updates
+
+* Riceland reads local Windows notifications, live audio output levels for wave bars, local Claude, Codex, and Antigravity usage logs, app shortcuts, and system tray metadata strictly on your PC. None of this data is recorded or sent anywhere.
+* The only network requests Riceland makes are to GitHub (`github.com/ShabbaOps/riceland`) to check for and download releases.
+* Automatic updates are enabled by default and install silently after verifying the installer SHA256 checksum. You can turn them off at any time in Riceland Studio under Settings, or by setting `"auto_update": false` in `%APPDATA%\Riceland\config.json`.
+
+## Licenses
+
+Riceland is licensed under the MIT License ([LICENSE](LICENSE)). Third party open source credits, license texts, and MPL 2.0 source links are listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).

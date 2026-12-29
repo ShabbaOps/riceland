@@ -41,8 +41,9 @@ const place = (a: Side, b: Side) => ["start", "mid", "end"][a + 1] + "-" + ["sta
 
 function WinMark({ size = 13 }: { size?: number | string }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 11 11" fill="currentColor" aria-hidden="true">
-      <path d="M0 0h5v5H0zM6 0h5v5H6zM0 6h5v5H0zM6 6h5v5H6z" />
+    <svg width={size} height={size} viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x={1.5} y={1.5} width={11} height={11} rx={2.5} />
+      <path d="M4.5 9.2h5" />
     </svg>
   );
 }
